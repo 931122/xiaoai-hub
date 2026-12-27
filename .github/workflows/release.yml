@@ -91,7 +91,7 @@ jobs:
   build-hub-macos:
     name: Build Hub macOS (arm64 & amd64)
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
