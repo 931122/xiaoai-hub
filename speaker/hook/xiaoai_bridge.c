@@ -116,7 +116,6 @@ typedef ssize_t (*sendto_fn)(int, const void *, size_t, int, const struct sockad
 typedef int (*bind_fn)(int, const struct sockaddr *, socklen_t);
 typedef void *(*unpack_fn)(void *, size_t, const uint8_t *);
 typedef void (*free_unpacked_fn)(void *, void *);
-typedef int (*ir_decode_fn)(char **, int *, const char *, int);
 typedef int (*inst_build_fn)(const Cxx11String *, void *);
 
 static recvfrom_fn real_recvfrom_fn = NULL;
@@ -124,7 +123,6 @@ static sendto_fn real_sendto_fn = NULL;
 static bind_fn real_bind_fn = NULL;
 static unpack_fn real_speech_unpack_fn = NULL;
 static free_unpacked_fn real_speech_free_fn = NULL;
-static ir_decode_fn real_ir_decode_fn = NULL;
 static inst_build_fn real_inst_build_fn = NULL;
 
 static struct {
@@ -221,7 +219,6 @@ static void resolve_symbols(void) {
     if (!real_bind_fn) real_bind_fn = (bind_fn)dlsym(RTLD_NEXT, "bind");
     if (!real_speech_unpack_fn) real_speech_unpack_fn = (unpack_fn)dlsym(RTLD_DEFAULT, "speech_message__unpack");
     if (!real_speech_free_fn) real_speech_free_fn = (free_unpacked_fn)dlsym(RTLD_DEFAULT, "speech_message__free_unpacked");
-    if (!real_ir_decode_fn) real_ir_decode_fn = (ir_decode_fn)dlsym(RTLD_NEXT, "ir_code_decode");
     if (!real_inst_build_fn) {
         real_inst_build_fn = (inst_build_fn)dlsym(
             RTLD_NEXT,
@@ -1410,30 +1407,6 @@ int _ZN4aivs11Instruction5buildERKNSt7__cxx1112basic_stringIcSt11char_traitsIcES
     }
 
     return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
-}
-
-/* Valve 3: Hotfix Xiaomi's ir_code_decode missing NUL-termination bug */
-int ir_code_decode(char **out_buf, int *out_len, const char *b64_code, int hint_len) {
-    resolve_symbols();
-    if (!real_ir_decode_fn) return -1;
-    int ret = real_ir_decode_fn(out_buf, out_len, b64_code, hint_len);
-    if (ret >= 0 && out_buf && *out_buf && out_len && *out_len > 0) {
-        char *grown = (char *)realloc(*out_buf, (size_t)(*out_len) + 1);
-        if (grown) {
-            *out_buf = grown;
-            int valid = 0;
-            while (valid < *out_len) {
-                char c = grown[valid];
-                if ((c >= '0' && c <= '9') || c == ',') {
-                    valid++;
-                } else {
-                    break;
-                }
-            }
-            grown[valid] = '\0';
-        }
-    }
-    return ret;
 }
 
 static const char *check_auth_and_strip(const char *raw) {

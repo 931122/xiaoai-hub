@@ -7,6 +7,7 @@
 # Manual usage:
 #   /data/init.sh {start|stop|restart|status}
 #   /data/init.sh hook {start|stop|restart}
+#   /data/init.sh ir-fix {enable|disable|status}
 #   /data/init.sh airplay {start|stop|restart|rename <name>}
 #   /data/init.sh ota-hook {enable <hub_base_url> [admin_token]|disable|status}
 #   /data/init.sh mode {native|llm|llm_audio}
@@ -17,6 +18,7 @@ set -eu
 DATA_DIR=${XIAOAI_DIR:-/data/xiaoai}
 HOOK_SO="$DATA_DIR/libxiaoai_bridge.so"
 IR_FIX_SO="$DATA_DIR/libir_fix.so"
+IR_FIX_DISABLED="$DATA_DIR/ir_fix.disabled"
 AIRPLAY_BIN="$DATA_DIR/shairport-sync"
 AIRPLAY_CONF="$DATA_DIR/shairport-sync.conf"
 
@@ -91,18 +93,48 @@ restart_procd() {
     done
 }
 
+ir_fix_enabled() {
+    [ -f "$IR_FIX_SO" ] && [ ! -f "$IR_FIX_DISABLED" ]
+}
+
+ir_fix_apply() {
+    if ir_fix_enabled; then
+        mkdir -p "$RUNTIME_DIR"
+        overlay_init "$MIIO_INIT" "/usr/bin/miio_helper" "$IR_FIX_SO"
+        overlay_init "$IR_INIT" "/usr/bin/mico_ir_agent" "$IR_FIX_SO"
+        restart_procd "$IR_INIT" "mico_ir_agent"
+        restart_procd "$MIIO_INIT" "miio_helper"
+    else
+        unmount_init "$MIIO_INIT"
+        unmount_init "$IR_INIT"
+    fi
+}
+
+ir_fix_enable() {
+    [ -f "$IR_FIX_SO" ] || { echo "missing $IR_FIX_SO" >&2; return 1; }
+    rm -f "$IR_FIX_DISABLED"
+    unmount_init "$MIIO_INIT"
+    unmount_init "$IR_INIT"
+    ir_fix_apply
+    echo "ir-fix enabled"
+}
+
+ir_fix_disable() {
+    mkdir -p "$DATA_DIR"
+    : > "$IR_FIX_DISABLED"
+    unmount_init "$MIIO_INIT"
+    unmount_init "$IR_INIT"
+    restart_procd "$IR_INIT" "mico_ir_agent"
+    restart_procd "$MIIO_INIT" "miio_helper"
+    echo "ir-fix disabled (native miio_helper / mico_ir_agent restored)"
+}
+
 hook_start() {
     [ -f "$HOOK_SO" ] || { echo "missing $HOOK_SO" >&2; return 1; }
     mkdir -p "$RUNTIME_DIR"
 
     overlay_init "$AIVS_INIT" "/usr/bin/mico_aivs_lab" "$HOOK_SO"
-    if [ -f "$IR_FIX_SO" ]; then
-        overlay_init "$MIIO_INIT" "/usr/bin/miio_helper" "$IR_FIX_SO"
-        overlay_init "$IR_INIT" "/usr/bin/mico_ir_agent" "$IR_FIX_SO"
-    fi
-
-    restart_procd "$IR_INIT" "mico_ir_agent"
-    restart_procd "$MIIO_INIT" "miio_helper"
+    ir_fix_apply
 
     "$PNS_INIT" stop >/dev/null 2>&1 || true
     "$AIVS_INIT" restart
@@ -249,8 +281,13 @@ check_loaded() {
 
 cmd_status() {
     check_loaded "mico_aivs_lab" "libxiaoai_bridge.so"
-    check_loaded "miio_helper" "libir_fix.so"
-    check_loaded "mico_ir_agent" "libir_fix.so"
+    if ir_fix_enabled; then
+        check_loaded "miio_helper" "libir_fix.so"
+        check_loaded "mico_ir_agent" "libir_fix.so"
+        echo "ir-fix: enabled (optional legacy firmware hotfix)"
+    else
+        echo "ir-fix: disabled (native miio_helper / mico_ir_agent)"
+    fi
     echo "init overlaid: aivs=$(is_mounted "$AIVS_INIT" && echo yes || echo no) miio=$(is_mounted "$MIIO_INIT" && echo yes || echo no) ir=$(is_mounted "$IR_INIT" && echo yes || echo no)"
     echo "current mode: $(cat "$MODE_FILE" 2>/dev/null || echo native)"
     echo "nas target: $(cat "$NAS_FILE" 2>/dev/null || echo unset)"
@@ -314,6 +351,22 @@ case "${1:-boot}" in
             restart) hook_restart ;;
             status) cmd_status ;;
             *) echo "usage: $0 hook {start|stop|restart|status}" >&2; exit 2 ;;
+        esac
+        ;;
+    ir-fix)
+        case "${2:-status}" in
+            enable) ir_fix_enable ;;
+            disable) ir_fix_disable ;;
+            status)
+                if ir_fix_enabled; then
+                    echo "ir-fix: enabled"
+                    check_loaded "miio_helper" "libir_fix.so"
+                    check_loaded "mico_ir_agent" "libir_fix.so"
+                else
+                    echo "ir-fix: disabled"
+                fi
+                ;;
+            *) echo "usage: $0 ir-fix {enable|disable|status}" >&2; exit 2 ;;
         esac
         ;;
     airplay)

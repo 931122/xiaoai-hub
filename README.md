@@ -12,7 +12,7 @@
   - `native`（原厂小爱模式）：支持按音箱勾选开启**部分文字零漏音劫持**（前缀 `^` / 精确 `=` / 包含匹配 + 前缀剥离），命中关键词转交本地大模型或快路径，未命中 100% 走原厂小爱。
   - `llm`（全量文字劫持模式）：复用小爱免费云端 ASR，默认全量拦截原厂播报并交由本服务处理（共享触发前缀自动剥离），同时支持按音箱勾选开启**原厂白名单反向放行**（如闹钟、倒计时、蓝牙等指令直接放行回原厂小爱原生执行）。
   - `llm_audio`（纯音频隔离模式）：底层截断音频流并转发至外部 Whisper / OpenAI Realtime ASR（同样支持触发前缀剥离）。
-- **全链路红外学习与防死机修复**：通过 `libir_fix.so` 修复小米 `libir-agent-codec.so` 的 `ir_code_decode` 缺 `\0` 越界导致红灯重启的问题，支持在 Web 控制台直接触发音箱红外学习与抓取上次米家码。
+- **红外学习与可选老固件防死机热补丁**：支持在 Web 控制台选择音箱直接触发红外学习与抓取上次米家码；针对老版固件（LX06 `1.94.41` / OH2P `1.62.41`）中 `libir-agent-codec.so` 的 `ir_code_decode` 缺 `\0` 越界导致红灯重启的问题，提供**独立可选、自检退让式**的 `libir_fix.so` 热补丁（官方后续固件修复后可通过 `/data/init.sh ir-fix disable` 或直接删除该文件零残留移除，不影响 Hub 任何功能）。
 - **多源能力集成**：支持 OpenAI / Anthropic 协议大模型（自动兼容推理思考参数）、Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
 - **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），默认通过内置 `tinysvcmdns` 广播（不因原厂重启 `mdnsd` 掉线，兼容 LX06 与 OH2P），走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
 - **内置固件解包、补丁打包与 OTA 保留 Root 服务**：集成进 `xiaoai-hub` 服务端与 Web 控制台，支持查询小米官方最新固件、在线/本地上传 `.bin` 自动打补丁重打包，并支持音箱 `/data/ota-hook.sh` 在原厂 OTA 升级时自动经由 Hub 重打包并校验 SHA256 后刷入非活动分区，升级不丢 SSH 和 `/data`。
@@ -53,7 +53,7 @@
 │   ├── deploy.sh                # 一键编译并部署全部音箱组件
 │   ├── hook/                    # C LD_PRELOAD 桥接与红外修复库
 │   │   ├── xiaoai_bridge.c      # 语音拦截/转发、UDP 控制、红外学习与发射
-│   │   ├── ir_fix.c             # miio_helper / mico_ir_agent 红外解码越界修复
+│   │   ├── ir_fix.c             # 可选老固件热补丁（miio_helper / mico_ir_agent 红外解码缺 \0 修复，官方修复后可移除）
 │   │   └── build.sh             # Zig ARMv7 交叉编译脚本
 │   └── airplay/                 # 独立 C 版 AirPlay 1（shairport-sync 4.3.7）
 │       ├── build.sh             # 自动拉取固定版本上游源码、打补丁并静态交叉编译
@@ -169,6 +169,7 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 /data/init.sh stop                              # 停止扩展并恢复纯原厂服务
 /data/init.sh airplay rename "客厅小爱Pro"       # 修改 AirPlay 显示名称并立即生效
 /data/init.sh airplay restart                   # 仅重启 AirPlay（不中断小爱语音）
+/data/init.sh ir-fix disable                    # 禁用可选红外解码热补丁（官方固件修复后可随时关闭）
 /data/init.sh ota-hook enable http://10.0.0.8:8080  # 启用 OTA 保留 Root 钩子
 /data/init.sh ota-hook disable                  # 禁用 OTA 钩子（默认锁定原厂升级）
 ```
