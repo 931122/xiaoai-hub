@@ -1108,8 +1108,9 @@
               <p class="card-desc">支持音箱红外学习直接采集实体遥控器，或抓取刚通过米家发射的原始码值</p>
             </div>
             <div class="row">
-              <button class="btn sm" id="btn-ir-learn" onclick="learnIrFromSpeaker()">红外学习按键</button>
-              <button class="btn sm" onclick="grabLastIrFromSpeaker()">抓取上次米家码</button>
+              <select id="ir-target-speaker" style="width:180px;" onchange="syncIrSpeakerSelect(this.value)" title="选择用于红外学习或抓取码值的音箱"></select>
+              <button type="button" class="btn sm" id="btn-ir-learn" onclick="learnIrFromSpeaker()">红外学习按键</button>
+              <button type="button" class="btn sm" onclick="grabLastIrFromSpeaker()">抓取上次米家码</button>
             </div>
           </div>
           <div class="table-wrap">
@@ -1117,7 +1118,7 @@
               <thead>
                 <tr>
                   <th style="width:120px;">设备名</th>
-                  <th style="width:100px;">发射音箱</th>
+                  <th style="width:140px;">发射音箱</th>
                   <th style="width:100px;">按键名</th>
                   <th>红外码值（38kHz CSV）</th>
                   <th style="width:126px;">操作</th>
@@ -1127,10 +1128,10 @@
               <tfoot>
                 <tr class="add-row">
                   <td><input type="text" id="ir-new-dev" placeholder="例如：厨房灯" /></td>
-                  <td><input type="text" id="ir-new-sp" placeholder="lx06" /></td>
+                  <td><select id="ir-new-sp" onchange="syncIrSpeakerSelect(this.value)"></select></td>
                   <td><input type="text" id="ir-new-cmd" placeholder="开 / 关" /></td>
-                  <td><input type="text" id="ir-new-code" placeholder="点击右上角红外学习自动填入，或手动粘贴 CSV" /></td>
-                  <td><button class="btn sm primary" onclick="addIrRow()">添加按键</button></td>
+                  <td><input type="text" id="ir-new-code" placeholder="选择上方音箱点击红外学习自动填入，或手动粘贴 CSV" /></td>
+                  <td><button type="button" class="btn sm primary" onclick="addIrRow()">添加按键</button></td>
                 </tr>
               </tfoot>
             </table>
@@ -1553,10 +1554,6 @@ function populateForms() {
   document.getElementById('ota-work-dir').value = ota.work_dir || './data/ota';
   document.getElementById('ota-ssh-pass').value = ota.ssh_password || '';
 
-  const spDef = (c.speakers[0] && c.speakers[0].id) || 'lx06';
-  if (!document.getElementById('ir-new-sp').value) {
-    document.getElementById('ir-new-sp').value = spDef;
-  }
   syncModelControlAfterLoad('llm');
   syncModelControlAfterLoad('asr');
 }
@@ -2278,8 +2275,38 @@ function addSpeakerRow() {
   renderSpeakersCfg();
 }
 
+function renderIrSpeakerSelects() {
+  const list = (liveSpeakers && liveSpeakers.length) ? liveSpeakers : ((stateCfg && stateCfg.speakers) || []);
+  const topSel = document.getElementById('ir-target-speaker');
+  const rowSel = document.getElementById('ir-new-sp');
+  if (!topSel || !rowSel) return;
+  const prev = topSel.value || rowSel.value || '';
+  const opts = list.length
+    ? list.map(sp => {
+        const offline = (sp.online === false) ? ' [离线]' : '';
+        return `<option value="${esc(sp.id)}">${esc(sp.name || sp.id)} (${esc(sp.id)})${offline}</option>`;
+      }).join('')
+    : '<option value="">暂无已绑定音箱</option>';
+  topSel.innerHTML = opts;
+  rowSel.innerHTML = opts;
+  const validPrev = prev && list.some(sp => sp.id === prev);
+  const chosen = validPrev ? prev : ((list[0] && list[0].id) || '');
+  topSel.value = chosen;
+  rowSel.value = chosen;
+}
+
+function syncIrSpeakerSelect(val) {
+  const topSel = document.getElementById('ir-target-speaker');
+  const rowSel = document.getElementById('ir-new-sp');
+  if (topSel && topSel.value !== val) topSel.value = val;
+  if (rowSel && rowSel.value !== val) rowSel.value = val;
+}
+
 function renderIrCfg() {
+  renderIrSpeakerSelects();
   const tbody = document.getElementById('ir-cfg-tbody');
+  const spMap = {};
+  ((stateCfg && stateCfg.speakers) || []).forEach(s => { spMap[s.id] = s.name; });
   const rows = [];
   for (const [devName, dev] of Object.entries(stateCfg.ir_devices || {})) {
     for (const [cmd, code] of Object.entries(dev.commands || {})) {
@@ -2290,25 +2317,28 @@ function renderIrCfg() {
     tbody.innerHTML = '<tr><td colspan="5" class="muted">暂无红外码值</td></tr>';
     return;
   }
-  tbody.innerHTML = rows.map(r => `
+  tbody.innerHTML = rows.map(r => {
+    const spLabel = r.sp ? (spMap[r.sp] ? `${spMap[r.sp]} (${r.sp})` : r.sp) : '-';
+    return `
     <tr>
       <td><strong>${esc(r.devName)}</strong></td>
-      <td class="mono">${esc(r.sp || '-')}</td>
+      <td class="mono">${esc(spLabel)}</td>
       <td>${esc(r.cmd)}</td>
       <td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.code)}">${esc(r.code)}</td>
       <td>
         <div class="row">
-          <button class="btn sm" onclick="fireIr('${esc(r.sp || 'lx06')}','${esc(r.devName)}','${esc(r.cmd)}')">发射</button>
-          <button class="btn sm danger" onclick="deleteIrCmd('${esc(r.devName)}','${esc(r.cmd)}')">删除</button>
+          <button type="button" class="btn sm" onclick="fireIr('${esc(r.sp || resolveIrSpeakerId())}','${esc(r.devName)}','${esc(r.cmd)}')">发射</button>
+          <button type="button" class="btn sm danger" onclick="deleteIrCmd('${esc(r.devName)}','${esc(r.cmd)}')">删除</button>
         </div>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 }
 
 function addIrRow() {
   const dev = document.getElementById('ir-new-dev').value.trim();
-  const sp = document.getElementById('ir-new-sp').value.trim();
+  const sp = resolveIrSpeakerId();
   const cmd = document.getElementById('ir-new-cmd').value.trim();
   const code = document.getElementById('ir-new-code').value.trim();
   if (!dev || !cmd || !code) return toast('请填写设备名、按键名和红外码值', true);
@@ -2334,13 +2364,16 @@ function deleteIrCmd(devName, cmd) {
 }
 
 function resolveIrSpeakerId() {
-  const v = document.getElementById('ir-new-sp').value.trim();
+  const topSel = document.getElementById('ir-target-speaker');
+  const rowSel = document.getElementById('ir-new-sp');
+  const v = (topSel && topSel.value.trim()) || (rowSel && rowSel.value.trim()) || '';
   if (v) return v;
   return (stateCfg && stateCfg.speakers && stateCfg.speakers[0] && stateCfg.speakers[0].id) || 'lx06';
 }
 
 async function learnIrFromSpeaker() {
   const spId = resolveIrSpeakerId();
+  if (!spId) return toast('请先绑定并选择一个音箱', true);
   const btn = document.getElementById('btn-ir-learn');
   const st = document.getElementById('ir-learn-status');
   btn.disabled = true;
@@ -2351,9 +2384,9 @@ async function learnIrFromSpeaker() {
       method: 'POST',
       body: JSON.stringify({ timeout_secs: 15 })
     });
-    document.getElementById('ir-new-sp').value = spId;
+    syncIrSpeakerSelect(spId);
     document.getElementById('ir-new-code').value = r.code;
-    st.textContent = `采集成功（${r.code.split(',').length} 段脉冲），请填写设备名与按键名后点击「添加按键」并保存。`;
+    st.textContent = `采集成功（来自 ${spId}，${r.code.split(',').length} 段脉冲），请填写设备名与按键名后点击「添加按键」并保存。`;
     toast('红外按键采集成功');
   } catch (e) {
     st.textContent = '采集失败：' + e.message;
@@ -2365,10 +2398,11 @@ async function learnIrFromSpeaker() {
 
 async function grabLastIrFromSpeaker() {
   const spId = resolveIrSpeakerId();
+  if (!spId) return toast('请先绑定并选择一个音箱', true);
   const st = document.getElementById('ir-learn-status');
   try {
     const r = await api(`/api/speakers/${encodeURIComponent(spId)}/ir/last`);
-    document.getElementById('ir-new-sp').value = spId;
+    syncIrSpeakerSelect(spId);
     document.getElementById('ir-new-code').value = r.code;
     st.style.display = 'block';
     st.textContent = `已读取音箱 ${spId} 最近一次发射的红外码（${r.code.split(',').length} 段脉冲），请填写名称后添加。`;
