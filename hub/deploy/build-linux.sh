@@ -45,7 +45,20 @@ trap 'rm -rf "$WRAP_DIR"' EXIT
 
 cat > "$WRAP_DIR/zig-cc" <<EOF
 #!/usr/bin/env bash
-exec "$ZIG" cc -target $ZIG_TARGET "\$@"
+args=()
+skip=0
+for a in "\$@"; do
+  if [ "\$skip" -eq 1 ]; then
+    skip=0
+    continue
+  fi
+  case "\$a" in
+    --target=*) continue ;;
+    -target|--target) skip=1; continue ;;
+    *) args+=("\$a") ;;
+  esac
+done
+exec "$ZIG" cc -target $ZIG_TARGET "\${args[@]}"
 EOF
 cat > "$WRAP_DIR/zig-ar" <<EOF
 #!/usr/bin/env bash
