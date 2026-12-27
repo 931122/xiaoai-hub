@@ -7,6 +7,9 @@ ARCH="${1:-amd64}"
 HUB_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_ROOT="$(cd "$HUB_DIR/.." && pwd)"
 ZIG="${ZIG_BIN:-$REPO_ROOT/.toolchain/zig-macos-x86_64-0.14.0/zig}"
+if [ ! -x "$ZIG" ]; then
+  ZIG="$(command -v zig || true)"
+fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
 case "$ARCH" in

@@ -118,6 +118,8 @@ flowchart LR
 
 ### 2. 启动 `xiaoai-hub` 服务端
 
+可以直接从 [GitHub Releases](https://github.com/931122/xiaoai-hub/releases) 下载预编译产物（支持 `linux-amd64` / `linux-arm64` 静态二进制、`macos-arm64` / `macos-amd64`，以及音箱端 `xiaoai-speaker-armv7-lx06-oh2p.tar.gz`），或本地源码构建：
+
 ```bash
 cd hub
 cp config.example.yaml config.yaml
@@ -125,6 +127,8 @@ cp config.example.yaml config.yaml
 cargo build --release
 ./target/release/xiaoai-hub --config config.yaml
 ```
+
+> 自动发布：推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub Actions 手动触发 `Release` 工作流，即自动跑完测试、跨平台交叉编译全部服务端与音箱端产物并附带 `SHA256SUMS.txt` 发布到 Releases。
 
 启动后访问浏览器 `http://127.0.0.1:8080` 即可在 Web 控制台完成所有可视化配置与设备调试（也可点击「固件与 OTA」管理固件打包）。
 
@@ -138,10 +142,8 @@ cargo build --release
 需要本机已安装 Zig 0.14+（默认查找 `.toolchain/zig-macos-x86_64-0.14.0/zig` 或 `PATH` 中的 `zig`，可通过 `ZIG_BIN=...` 指定）。
 
 ```bash
-# 首次构建 AirPlay 需提供任一已解包 LX06/OH2P 固件的 usr/lib（含 libasound.so.2.0.0 与 libdns_sd.so）
-# SPEAKER_LIB_DIR=/path/to/squashfs-root/usr/lib ./speaker/airplay/build.sh
-
-# 一键部署到音箱（第 2 个参数为可选 AirPlay 显示名称）
+# 也可直接下载 Release 中的 xiaoai-speaker-armv7-lx06-oh2p.tar.gz，无需本机安装 Zig；
+# 如需本地编译 AirPlay，脚本会自动拉取上游源码并独立交叉编译（无需解包官方固件）
 ./speaker/deploy.sh 10.0.0.54 "小爱音箱Pro"
 ```
 

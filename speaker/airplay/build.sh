@@ -15,7 +15,9 @@ if [ ! -x "$ZIG" ]; then
 fi
 [ -x "$ZIG" ] || { echo "zig not found; set ZIG_BIN or install zig 0.14+" >&2; exit 1; }
 
-# Locate target shared libraries (libasound.so.2.0.0 + libdns_sd.so) from an unpacked LX06/OH2P rootfs.
+# Locate optional target shared libraries (libasound.so.2.0.0 + libdns_sd.so) from an unpacked LX06/OH2P rootfs.
+# If absent (e.g. GitHub Actions CI or fresh clone), we generate a clean link-time libdns_sd.so stub and
+# compile an unversioned link-time libasound.so.2 directly from upstream alsa-lib (never shipped; speaker uses its own).
 LX06_LIB="${SPEAKER_LIB_DIR:-}"
 if [ -z "$LX06_LIB" ]; then
   for cand in \
@@ -26,10 +28,6 @@ if [ -z "$LX06_LIB" ]; then
       break
     fi
   done
-fi
-if [ -z "$LX06_LIB" ] || [ ! -f "$LX06_LIB/libasound.so.2.0.0" ]; then
-  echo "Target /usr/lib not found (need libasound.so.2.0.0 and libdns_sd.so). Set SPEAKER_LIB_DIR or unpack a firmware first." >&2
-  exit 1
 fi
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 
@@ -142,17 +140,32 @@ void DNSServiceRefDeallocate(DNSServiceRef sdRef);
 EOF
 fi
 # LX06/OH2P's /usr/lib/libdns_sd.so lacks DT_SONAME, which would leak host paths into DT_NEEDED.
-# Build a link-time stub exporting the exact symbols from LX06's libdns_sd.so with DT_SONAME=libdns_sd.so.
-{
-  "$NM_TOOL" -D --defined-only "$LX06_LIB/libdns_sd.so" \
-    | awk '$2 == "T" { printf "void %s(void) {}\n", $3 }'
-} > "$BUILD_DIR/dns_sd_stub.c"
+# Build a link-time stub exporting dns_sd symbols with DT_SONAME=libdns_sd.so.
+if [ -n "$LX06_LIB" ] && [ -f "$LX06_LIB/libdns_sd.so" ]; then
+  {
+    "$NM_TOOL" -D --defined-only "$LX06_LIB/libdns_sd.so" \
+      | awk '$2 == "T" { printf "void %s(void) {}\n", $3 }'
+  } > "$BUILD_DIR/dns_sd_stub.c"
+else
+  cat > "$BUILD_DIR/dns_sd_stub.c" <<'EOF'
+void DNSServiceRegister(void) {}
+void DNSServiceRefDeallocate(void) {}
+void TXTRecordCreate(void) {}
+void TXTRecordSetValue(void) {}
+void TXTRecordGetLength(void) {}
+void TXTRecordGetBytesPtr(void) {}
+void TXTRecordDeallocate(void) {}
+EOF
+fi
 "$CC" -shared -fPIC -Wl,-soname,libdns_sd.so "$BUILD_DIR/dns_sd_stub.c" -o "$SYSROOT/lib/libdns_sd.so"
-cp "$LX06_LIB/libasound.so.2.0.0" "$SYSROOT/lib/libasound.so.2.0.0"
-ln -sf libasound.so.2.0.0 "$SYSROOT/lib/libasound.so.2"
-ln -sf libasound.so.2 "$SYSROOT/lib/libasound.so"
 
-# 2. Install ALSA headers from alsa-lib
+if [ -n "$LX06_LIB" ] && [ -f "$LX06_LIB/libasound.so.2.0.0" ]; then
+  cp "$LX06_LIB/libasound.so.2.0.0" "$SYSROOT/lib/libasound.so.2.0.0"
+  ln -sf libasound.so.2.0.0 "$SYSROOT/lib/libasound.so.2"
+  ln -sf libasound.so.2 "$SYSROOT/lib/libasound.so"
+fi
+
+# 2. Install ALSA headers (and build unversioned link-time libasound.so.2 stub when SPEAKER_LIB_DIR is absent)
 if [ ! -f "$SYSROOT/include/alsa/asoundlib.h" ]; then
   echo "=== [2/6] Generating ALSA headers ==="
   cd "$SRC_DIR/alsa-lib"
@@ -164,6 +177,7 @@ if [ ! -f "$SYSROOT/include/alsa/asoundlib.h" ]; then
   "$SRC_DIR/alsa-lib/configure" \
     --host=arm-linux-gnueabihf \
     --prefix="$SYSROOT" \
+    --without-versioned \
     --disable-python \
     --disable-old-symbols \
     --disable-ucm \
@@ -175,6 +189,31 @@ if [ ! -f "$SYSROOT/include/alsa/asoundlib.h" ]; then
   # Clean any dangling symlinks left inside alsa-lib/include by a prior out-of-tree build.
   rm -f "$SRC_DIR/alsa-lib/include/asoundlib.h" "$SRC_DIR/alsa-lib/include/version.h"
   make -C include install
+fi
+if [ ! -e "$SYSROOT/lib/libasound.so" ]; then
+  echo "=== [2b/6] Building link-time libasound.so.2 stub from ALSA headers ==="
+  python3 - "$SYSROOT/include/alsa" "$BUILD_DIR/asound_stub.c" <<'PY'
+import pathlib, re, sys
+inc_dir = pathlib.Path(sys.argv[1])
+out_file = pathlib.Path(sys.argv[2])
+syms = set()
+pat = re.compile(r'\b(snd_[a-zA-Z0-9_]+)\s*\(')
+for h in sorted(inc_dir.rglob("*.h")):
+    text = h.read_text(errors="ignore")
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("#") or s.startswith("*") or s.startswith("//"):
+            continue
+        for m in pat.finditer(s):
+            syms.add(m.group(1))
+with out_file.open("w") as f:
+    for sym in sorted(syms):
+        f.write(f"void {sym}(void) {{}}\n")
+print(f"Generated {len(syms)} ALSA link-time stub symbols")
+PY
+  "$CC" -shared -fPIC -Wl,-soname,libasound.so.2 "$BUILD_DIR/asound_stub.c" -o "$SYSROOT/lib/libasound.so.2.0.0"
+  ln -sf libasound.so.2.0.0 "$SYSROOT/lib/libasound.so.2"
+  ln -sf libasound.so.2 "$SYSROOT/lib/libasound.so"
 fi
 
 # 3. Build static libpopt.a

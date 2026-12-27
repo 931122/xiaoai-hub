@@ -1,0 +1,203 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Run Tests Before Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hub
+      - name: Run Hub tests
+        working-directory: hub
+        run: cargo test --locked
+      - name: Validate Web UI
+        working-directory: hub
+        run: |
+          node -e '
+            const fs = require("fs");
+            const html = fs.readFileSync("web/index.html", "utf8");
+            const m = html.match(/<script>([\s\S]*?)<\/script>/);
+            if (!m) process.exit(1);
+            new Function(m[1]);
+          '
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: firmware/patcher/package-lock.json
+      - name: Run firmware patcher tests
+        working-directory: firmware/patcher
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+          npm ci && node --test test/ssh-password.test.mjs
+
+  build-hub-linux:
+    name: Build Hub Linux (${{ matrix.arch }})
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hub
+          key: linux-${{ matrix.arch }}
+      - name: Cross-compile static musl binary
+        run: ZIG_BIN="$(which zig)" bash hub/deploy/build-linux.sh ${{ matrix.arch }}
+      - name: Package tarball
+        run: |
+          STAGE="xiaoai-hub-linux-${{ matrix.arch }}"
+          mkdir -p "dist/$STAGE"
+          cp "hub/target/${{ matrix.target }}/release/xiaoai-hub" "dist/$STAGE/"
+          cp hub/config.example.yaml "dist/$STAGE/"
+          cp hub/deploy/xiaoai-hub.service "dist/$STAGE/"
+          cp README.md THIRD_PARTY.md "dist/$STAGE/"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-linux-${{ matrix.arch }}
+          path: dist/xiaoai-hub-linux-${{ matrix.arch }}.tar.gz
+
+  build-hub-macos:
+    name: Build Hub macOS (${{ matrix.arch }})
+    needs: verify
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: amd64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hub
+          key: macos-${{ matrix.arch }}
+      - name: Build release binary
+        working-directory: hub
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package tarball
+        run: |
+          STAGE="xiaoai-hub-macos-${{ matrix.arch }}"
+          mkdir -p "dist/$STAGE"
+          cp "hub/target/${{ matrix.target }}/release/xiaoai-hub" "dist/$STAGE/"
+          cp hub/config.example.yaml "dist/$STAGE/"
+          cp hub/deploy/install-macos-service.sh "dist/$STAGE/"
+          cp README.md THIRD_PARTY.md "dist/$STAGE/"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-macos-${{ matrix.arch }}
+          path: dist/xiaoai-hub-macos-${{ matrix.arch }}.tar.gz
+
+  build-speaker-armv7:
+    name: Build Speaker ARMv7 Bundle (LX06 / OH2P)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool cmake pkg-config binutils python3
+      - name: Cross-compile C hooks
+        working-directory: speaker/hook
+        run: ZIG_BIN="$(which zig)" bash build.sh
+      - name: Cross-compile standalone shairport-sync (AirPlay 1)
+        working-directory: speaker/airplay
+        run: ZIG_BIN="$(which zig)" bash build.sh
+      - name: Verify speaker ELF dependencies & ABI
+        run: |
+          readelf -d speaker/airplay/shairport-sync | grep NEEDED
+          readelf -d speaker/airplay/shairport-sync | grep -q "libasound.so.2"
+          readelf -d speaker/airplay/shairport-sync | grep -q "libdns_sd.so"
+          ! readelf -d speaker/airplay/shairport-sync | grep -q "/home/"
+          ! readelf -V speaker/airplay/shairport-sync | grep -q "ALSA_"
+          sh -n speaker/init.sh
+      - name: Package speaker bundle
+        run: |
+          STAGE="xiaoai-speaker-armv7-lx06-oh2p"
+          mkdir -p "dist/$STAGE/hook" "dist/$STAGE/airplay"
+          cp speaker/init.sh speaker/deploy.sh "dist/$STAGE/"
+          cp speaker/hook/libxiaoai_bridge.so speaker/hook/libir_fix.so "dist/$STAGE/hook/"
+          cp speaker/airplay/shairport-sync speaker/airplay/shairport-sync.conf speaker/airplay/deploy.sh "dist/$STAGE/airplay/"
+          cp README.md THIRD_PARTY.md "dist/$STAGE/"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speaker-armv7
+          path: dist/xiaoai-speaker-armv7-lx06-oh2p.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-hub-linux, build-hub-macos, build-speaker-armv7]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-raw
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-raw
+        run: |
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "XiaoAI Hub ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            release-raw/*.tar.gz
+            release-raw/SHA256SUMS.txt

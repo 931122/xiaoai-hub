@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  hub-test:
+    name: Hub Rust Tests & Web UI Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hub
+      - name: Run cargo test
+        working-directory: hub
+        run: cargo test --locked
+      - name: Validate Web UI JS syntax & zero-emoji policy
+        working-directory: hub
+        run: |
+          node -e '
+            const fs = require("fs");
+            const html = fs.readFileSync("web/index.html", "utf8");
+            const m = html.match(/<script>([\s\S]*?)<\/script>/);
+            if (!m) { console.error("missing script tag"); process.exit(1); }
+            new Function(m[1]);
+            if (/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html)) {
+              console.error("emoji found in web/index.html");
+              process.exit(1);
+            }
+            console.log("web/index.html OK");
+          '
+
+  firmware-patcher-test:
+    name: Firmware Patcher Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: firmware/patcher/package-lock.json
+      - name: Install squashfs-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Run patcher unit tests
+        working-directory: firmware/patcher
+        run: npm ci && node --test test/ssh-password.test.mjs
+
+  speaker-hook-build:
+    name: Speaker ARMv7 Hook Cross-Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+      - name: Cross-compile libxiaoai_bridge.so & libir_fix.so
+        working-directory: speaker/hook
+        run: ZIG_BIN="$(which zig)" bash build.sh
+      - name: Validate speaker/init.sh syntax
+        run: sh -n speaker/init.sh
