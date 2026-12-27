@@ -14,7 +14,7 @@
   - `llm_audio`（纯音频隔离模式）：底层截断音频流并转发至外部 Whisper / OpenAI Realtime ASR（同样支持触发前缀剥离）。
 - **全链路红外学习与防死机修复**：通过 `libir_fix.so` 修复小米 `libir-agent-codec.so` 的 `ir_code_decode` 缺 `\0` 越界导致红灯重启的问题，支持在 Web 控制台直接触发音箱红外学习与抓取上次米家码。
 - **多源能力集成**：支持 OpenAI / Anthropic 协议大模型（自动兼容推理思考参数）、Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
-- **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），通过系统 `mdnsd` 零冲突广播，走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
+- **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），默认通过内置 `tinysvcmdns` 广播（不因原厂重启 `mdnsd` 掉线，兼容 LX06 与 OH2P），走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
 - **内置固件解包、补丁打包与 OTA 保留 Root 服务**：集成进 `xiaoai-hub` 服务端与 Web 控制台，支持查询小米官方最新固件、在线/本地上传 `.bin` 自动打补丁重打包，并支持音箱 `/data/ota-hook.sh` 在原厂 OTA 升级时自动经由 Hub 重打包并校验 SHA256 后刷入非活动分区，升级不丢 SSH 和 `/data`。
 
 ---

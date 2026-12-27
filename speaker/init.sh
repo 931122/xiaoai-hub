@@ -171,31 +171,19 @@ airplay_start() {
         return 0
     fi
 
-    i=0
-    while [ "$i" -lt 6 ]; do
-        pidof mdnsd >/dev/null 2>&1 && break
-        sleep 1
-        i=$((i + 1))
-    done
-
-    extra_args=""
-    if ! pidof mdnsd >/dev/null 2>&1; then
-        extra_args="-m tinysvcmdns"
-    fi
-
-    # shellcheck disable=SC2086
     if command -v start-stop-daemon >/dev/null 2>&1; then
-        start-stop-daemon -S -b -m -p "$AIRPLAY_PID" -x "$AIRPLAY_BIN" -- -c "$AIRPLAY_CONF" $extra_args
+        start-stop-daemon -S -b -m -p "$AIRPLAY_PID" -x "$AIRPLAY_BIN" -- -c "$AIRPLAY_CONF"
     else
         (
             trap '' HUP
-            exec "$AIRPLAY_BIN" -c "$AIRPLAY_CONF" $extra_args </dev/null >/dev/null 2>&1
+            exec "$AIRPLAY_BIN" -c "$AIRPLAY_CONF" </dev/null >/dev/null 2>&1
         ) &
         echo "$!" > "$AIRPLAY_PID"
     fi
     sleep 1
     if pid=$(airplay_pid); then
-        echo "airplay started (pid=$pid, name=$(airplay_name), mdns=$(pidof mdnsd >/dev/null 2>&1 && echo dns-sd || echo tinysvcmdns))"
+        mdns=$(awk -F'"' '/^[[:space:]]*mdns_backend[[:space:]]*=/{print $2; exit}' "$AIRPLAY_CONF" 2>/dev/null || echo tinysvcmdns)
+        echo "airplay started (pid=$pid, name=$(airplay_name), mdns=$mdns)"
     else
         rm -f "$AIRPLAY_PID"
         echo "airplay failed to start" >&2
