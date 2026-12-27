@@ -557,6 +557,7 @@ static int spawn_execv_detached(char *const argv[]) {
                 dup2(nullfd, STDERR_FILENO);
                 if (nullfd > 2) close(nullfd);
             }
+            unsetenv("LD_PRELOAD");
             execvp(argv[0], argv);
             _exit(127);
         }
@@ -589,6 +590,7 @@ static int run_execv_capture(char *const argv[], char *out, size_t out_sz) {
             if (nullfd > 2) close(nullfd);
         }
         close(pfd[1]);
+        unsetenv("LD_PRELOAD");
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -649,24 +651,15 @@ static void *tts_sync_worker(void *arg) {
 
     char path[256] = {0};
     if (rc == 0) {
-        /* ubus -S returns {"code":0,"info":"{ \"path\": \"\\/tmp\\/tts\\/xxx.mp3\" }"} */
-        const char *p = strstr(ubus_out, "\\/tmp\\/");
-        if (p) {
-            p += 2; /* point at "tmp\/..." */
-        } else {
-            p = strstr(ubus_out, "/tmp/");
-            if (p) p += 1; /* point at "tmp/..." */
-        }
+        /* ubus -S returns nested escaped JSON, e.g. {"code":0,"info":"{ \"path\": \"\\\/tmp\\\/tts\\\/xxx.mp3\" }"} */
+        const char *p = strstr(ubus_out, "/tmp");
         if (p) {
             size_t o = 0;
-            path[o++] = '/';
             while (*p && o + 1 < sizeof(path)) {
                 if (*p == '\\') {
-                    p++;
-                    if (*p == '/' || *p == '\\') {
-                        if (*p == '/' && (o == 0 || path[o - 1] != '/')) {
-                            path[o++] = '/';
-                        }
+                    while (*p == '\\') p++;
+                    if (*p == '/') {
+                        if (o == 0 || path[o - 1] != '/') path[o++] = '/';
                         p++;
                         continue;
                     }
@@ -1350,8 +1343,24 @@ int _ZN4aivs11Instruction5buildERKNSt7__cxx1112basic_stringIcSt11char_traitsIcES
                 }
                 forward_to_nas("ASR_PARTIAL", dialog_id, (const uint8_t *)text, strlen(text));
             }
+        } else if (mode == MODE_LLM_TEXT && dialog_id[0]) {
+            /* Empty ASR RecognizeResult (silence/noise): still mark dialog hijacked so native "没听清" TTS is suppressed */
+            pthread_mutex_lock(&g_lock);
+            if (strcmp(g_bypassed_dialog_id, dialog_id) != 0) {
+                strncpy(g_hijacked_dialog_id, dialog_id, sizeof(g_hijacked_dialog_id) - 1);
+            }
+            pthread_mutex_unlock(&g_lock);
         }
         return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
+    }
+
+    if (mode == MODE_LLM_TEXT && dialog_id[0] != '\0' &&
+        strcmp(ns, "SpeechRecognizer") == 0 && strcmp(name, "StopCapture") == 0) {
+        pthread_mutex_lock(&g_lock);
+        if (strcmp(g_bypassed_dialog_id, dialog_id) != 0) {
+            strncpy(g_hijacked_dialog_id, dialog_id, sizeof(g_hijacked_dialog_id) - 1);
+        }
+        pthread_mutex_unlock(&g_lock);
     }
 
     int is_hijacked_dialog = 0;
@@ -1374,20 +1383,19 @@ int _ZN4aivs11Instruction5buildERKNSt7__cxx1112basic_stringIcSt11char_traitsIcES
         return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
     }
 
-    if (mode == MODE_LLM_TEXT || is_hijacked_dialog) {
-        if (is_hijacked_dialog || (mode == MODE_LLM_TEXT && dialog_id[0] != '\0')) {
-            if ((strcmp(ns, "SpeechRecognizer") == 0 && strcmp(name, "StopCapture") == 0) ||
-                (strcmp(ns, "Nlp") == 0 && (strcmp(name, "StartAnswer") == 0 || strcmp(name, "FinishAnswer") == 0)) ||
-                (strcmp(ns, "Dialog") == 0 && strcmp(name, "Finish") == 0)) {
-                if (strcmp(ns, "Dialog") == 0 && strcmp(name, "Finish") == 0 && is_hijacked_dialog) {
-                    pthread_mutex_lock(&g_lock);
-                    g_hijacked_dialog_id[0] = '\0';
-                    pthread_mutex_unlock(&g_lock);
-                }
-                return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
+    /* Only suppress voice-originated hijacked dialogs; NEVER suppress Application.GenerateSpeak (mibrain text_to_speech) */
+    if (is_hijacked_dialog) {
+        if ((strcmp(ns, "SpeechRecognizer") == 0 && strcmp(name, "StopCapture") == 0) ||
+            (strcmp(ns, "Nlp") == 0 && (strcmp(name, "StartAnswer") == 0 || strcmp(name, "FinishAnswer") == 0)) ||
+            (strcmp(ns, "Dialog") == 0 && strcmp(name, "Finish") == 0)) {
+            if (strcmp(ns, "Dialog") == 0 && strcmp(name, "Finish") == 0) {
+                pthread_mutex_lock(&g_lock);
+                g_hijacked_dialog_id[0] = '\0';
+                pthread_mutex_unlock(&g_lock);
             }
-            return 0;
+            return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
         }
+        return 0;
     }
 
     return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
@@ -1882,6 +1890,12 @@ static void *announce_beacon_main(void *arg) {
 
 __attribute__((constructor))
 static void xiaoai_bridge_init(void) {
+    /* Only initialize inside mico_aivs_lab; never hijack child utilities like ubus/miplayer */
+    char comm[64] = {0};
+    read_trimmed_file("/proc/self/comm", comm, sizeof(comm));
+    if (comm[0] && strstr(comm, "mico_aivs") == NULL) {
+        return;
+    }
     openlog("xiaoai_bridge", LOG_PID | LOG_NDELAY, LOG_DAEMON);
     resolve_symbols();
     init_reflection_once();

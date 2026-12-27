@@ -277,6 +277,7 @@ impl LlmEngine {
         );
 
         let mut side_effects = TurnSideEffects::default();
+        let started = Instant::now();
         let text = match cfg.llm.protocol {
             LlmProtocol::Openai => {
                 self.run_openai(
@@ -303,6 +304,15 @@ impl LlmEngine {
                 .await?
             }
         };
+        let latency_ms = started.elapsed().as_millis() as u64;
+        info!(
+            speaker = %speaker.id,
+            model = %cfg.llm.model,
+            base_url = %cfg.llm.base_url,
+            latency_ms,
+            reply_chars = text.chars().count(),
+            "[LLM_OK]"
+        );
 
         if side_effects.should_end_conversation {
             self.reset_session(&speaker.id).await;

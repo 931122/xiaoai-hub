@@ -453,7 +453,12 @@ impl VoiceRouter {
         match chat_res {
             Ok(reply) => {
                 if !reply.text.is_empty() {
-                    self.events.push(&speaker.id, "LLM_REPLY", &reply.text).await;
+                    let event_text = if cfg.llm.enabled && !cfg.llm.model.trim().is_empty() {
+                        format!("[{}] {}", cfg.llm.model.trim(), reply.text)
+                    } else {
+                        reply.text.clone()
+                    };
+                    self.events.push(&speaker.id, "LLM_REPLY", event_text).await;
                     self.show_led(&cfg, &speaker, cfg.led.speaking).await;
                     self.speak_and_wait(&cfg, &speaker, &reply.text).await;
                     self.shut_led(&cfg, &speaker, cfg.led.speaking).await;
