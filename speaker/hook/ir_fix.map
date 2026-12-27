@@ -1,0 +1,6 @@
+{
+    global:
+        ir_code_decode;
+    local:
+        *;
+};

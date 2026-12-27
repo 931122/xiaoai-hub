@@ -1,0 +1,208 @@
+mod asr;
+mod config;
+mod events;
+mod http_server;
+mod llm;
+mod logging;
+mod ota;
+mod protocol;
+mod router;
+mod tools;
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::Parser;
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::RwLock;
+use tracing::{info, warn};
+
+use crate::asr::AudioPipeline;
+use crate::config::{spawn_config_watcher, AppConfig};
+use crate::events::EventLog;
+use crate::http_server::{
+    build_router, spawn_speaker_watchdog, sync_runtime_with_config, sync_speakers_with_config,
+    HttpState,
+};
+use crate::llm::LlmEngine;
+use crate::logging::init_logging;
+use crate::ota::OtaManager;
+use crate::protocol::{parse_bridge_packet, SpeakerClient};
+use crate::router::VoiceRouter;
+use crate::tools::ha::HaClient;
+use crate::tools::mcp::McpManager;
+use crate::tools::music::MusicManager;
+use crate::tools::weather::WeatherService;
+use crate::tools::web_search::WebSearchService;
+use crate::tools::ToolContext;
+
+#[derive(Debug, Parser)]
+#[command(name = "xiaoai-hub", about = "Lightweight Rust voice/IR/HA/NAS hub for XiaoAI C bridge")]
+struct Cli {
+    #[arg(short, long, default_value = "config.yaml")]
+    config: PathBuf,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let config_path = std::fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone());
+    let initial_cfg = AppConfig::load(&config_path)?;
+    init_logging(&initial_cfg.logging);
+    let shared_cfg = Arc::new(RwLock::new(initial_cfg.clone()));
+    let suppress_reload_until_ms = Arc::new(AtomicU64::new(0));
+
+    let http_client = reqwest::Client::builder()
+        .pool_max_idle_per_host(8)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("failed to build shared reqwest client")?;
+
+    let speaker_client = SpeakerClient::new();
+    let music = Arc::new(MusicManager::new(http_client.clone(), speaker_client.clone()));
+    music.refresh_local_index(&initial_cfg).await;
+    music.netease_auto_login(&initial_cfg.music.netease).await;
+    music.spawn_auto_next_watcher(shared_cfg.clone());
+
+    let mcp = Arc::new(McpManager::new(http_client.clone()));
+    mcp.sync_from_config(&initial_cfg).await;
+
+    let events = Arc::new(EventLog::new());
+    let ota = Arc::new(OtaManager::new(http_client.clone(), &config_path));
+    let asr = Arc::new(AudioPipeline::new(http_client.clone()));
+    let ha = Arc::new(HaClient::new(http_client.clone()));
+    let weather = Arc::new(WeatherService::new(http_client.clone()));
+    let web_search = Arc::new(WebSearchService::new(http_client.clone()));
+
+    let tool_ctx = Arc::new(ToolContext {
+        config: shared_cfg.clone(),
+        config_path: config_path.clone(),
+        suppress_reload_until_ms: suppress_reload_until_ms.clone(),
+        speaker_client: speaker_client.clone(),
+        music: music.clone(),
+        ha,
+        mcp: mcp.clone(),
+        weather,
+        web_search,
+    });
+    let llm = Arc::new(LlmEngine::new(http_client, tool_ctx));
+    let voice_router = Arc::new(VoiceRouter::new(
+        shared_cfg.clone(),
+        speaker_client.clone(),
+        music.clone(),
+        asr,
+        llm,
+        events.clone(),
+    ));
+
+    // Hot-reload config.yaml when edited externally (skips writes made by Web UI).
+    let music_for_reload = music.clone();
+    let mcp_for_reload = mcp.clone();
+    let cfg_for_reload = shared_cfg.clone();
+    let client_for_reload = speaker_client.clone();
+    let rt_handle = tokio::runtime::Handle::current();
+    let _watcher = spawn_config_watcher(
+        config_path.clone(),
+        shared_cfg.clone(),
+        suppress_reload_until_ms.clone(),
+        Arc::new(move || {
+            let music = music_for_reload.clone();
+            let mcp = mcp_for_reload.clone();
+            let shared = cfg_for_reload.clone();
+            let client = client_for_reload.clone();
+            rt_handle.spawn(async move {
+                let c = shared.read().await.clone();
+                sync_runtime_with_config(&c, &music, &mcp, &client).await;
+            });
+        }),
+    )
+    .ok();
+
+    sync_speakers_with_config(&initial_cfg, &speaker_client).await;
+    spawn_speaker_watchdog(
+        shared_cfg.clone(),
+        speaker_client.clone(),
+        events.clone(),
+    );
+
+    let http_bind = initial_cfg.server.http_bind.clone();
+    let http_state = HttpState {
+        config: shared_cfg.clone(),
+        config_path,
+        suppress_reload_until_ms,
+        speaker_client: speaker_client.clone(),
+        music: music.clone(),
+        mcp,
+        events,
+        ota,
+    };
+    let app = build_router(http_state);
+    let tcp_listener = TcpListener::bind(&http_bind)
+        .await
+        .with_context(|| format!("failed to bind HTTP {http_bind}"))?;
+    info!(bind = %http_bind, "Web console & HTTP media server listening");
+    tokio::spawn(async move {
+        if let Err(err) = axum::serve(tcp_listener, app).await {
+            warn!("HTTP server exited: {err:#}");
+        }
+    });
+
+    let udp_bind = initial_cfg.server.udp_bind.clone();
+    let udp_sock = UdpSocket::bind(&udp_bind)
+        .await
+        .with_context(|| format!("failed to bind UDP {udp_bind}"))?;
+    info!(bind = %udp_bind, "UDP bridge event ingress listening");
+
+    let mut buf = vec![0u8; 65535];
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => {
+                info!("shutting down xiaoai-hub; clearing native hijack rules on speakers");
+                let cfg = shared_cfg.read().await.clone();
+                for sp in &cfg.speakers {
+                    let _ = speaker_client
+                        .sync_hijack_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, &[])
+                        .await;
+                }
+                break;
+            }
+            recv = udp_sock.recv_from(&mut buf) => {
+                let Ok((n, peer)) = recv else { continue };
+                let src_ip = peer.ip().to_string();
+                if let Some(ev) = parse_bridge_packet(&buf[..n], src_ip) {
+                    voice_router.handle_event(ev).await;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}

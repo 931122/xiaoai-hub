@@ -1,0 +1,17 @@
+services:
+  xiaoai-hub:
+    build:
+      context: ../..
+      dockerfile: hub/deploy/Dockerfile
+    container_name: xiaoai-hub
+    network_mode: host
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 10s
+    environment:
+      - TZ=Asia/Shanghai
+      - RUST_LOG=info
+    volumes:
+      - ../config.yaml:/app/hub/config.yaml
+      - ../data:/app/hub/data
+      # - /volume1/music:/music:ro

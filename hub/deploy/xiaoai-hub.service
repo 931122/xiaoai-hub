@@ -1,0 +1,17 @@
+[Unit]
+Description=XiaoAI Hub - Local Voice, IR, Home Assistant & Music Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/xiaoai-hub
+ExecStart=/opt/xiaoai-hub/xiaoai-hub --config /opt/xiaoai-hub/config.yaml
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+{
+  global:
+    bind;
+    recvfrom;
+    ir_code_decode;
+    _ZN4aivs11Instruction5buildERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt10shared_ptrIS0_E;
+  local:
+    *;
+};

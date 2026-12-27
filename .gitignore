@@ -1,0 +1,32 @@
+# OS & editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+
+# Secrets & local instance configuration (NEVER commit)
+hub/config.yaml
+firmware/patcher/.env
+firmware/patcher/.mi.json
+
+# Local toolchains & unpacked vendor firmware caches
+.toolchain/
+lx06/
+oh2p/
+
+# Rust hub build & runtime data (OTA downloads/builds, logs)
+hub/target/
+hub/data/
+
+# Speaker cross-build artifacts & fetched third-party sources
+speaker/hook/*.so
+speaker/airplay/src/
+speaker/airplay/build/
+speaker/airplay/sysroot/
+speaker/airplay/shairport-sync
+
+# Firmware patcher dependencies, temp & downloaded/built images
+firmware/patcher/node_modules/
+firmware/patcher/temp/
+firmware/patcher/assets/*
+!firmware/patcher/assets/.gitkeep

@@ -1,0 +1,2457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XiaoAI Hub</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-sub: #f8fafc;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --text-2: #475569;
+    --text-3: #64748b;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --ok: #15803d;
+    --ok-soft: #f0fdf4;
+    --ok-border: #bbf7d0;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --warn-border: #fde68a;
+    --err: #b91c1c;
+    --err-soft: #fef2f2;
+    --err-border: #fecaca;
+    --radius: 10px;
+    --radius-sm: 7px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: grid;
+    grid-template-columns: 216px 1fr;
+    min-height: 100vh;
+  }
+  /* Sidebar */
+  .sidebar {
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 20px 12px;
+    display: flex;
+    flex-direction: column;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+  .brand {
+    padding: 2px 10px 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 12px;
+  }
+  .brand-name {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--text-3);
+    margin-top: 2px;
+  }
+  .nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 13.5px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background .12s, color .12s;
+  }
+  .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: .75; }
+  .nav-item:hover { background: var(--surface-sub); color: var(--text); }
+  .nav-item.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .nav-item.active svg { opacity: 1; }
+  .sidebar-meta {
+    margin-top: auto;
+    padding: 12px 10px 0;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-3);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .status-line { display: flex; align-items: center; gap: 6px; }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #94a3b8; display: inline-block; flex-shrink: 0;
+  }
+  .dot.ok { background: #16a34a; }
+  .dot.err { background: #dc2626; }
+
+  /* Main Area */
+  .content {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(255,255,255,.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; }
+  .topbar h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  .topbar-actions { display: flex; align-items: center; gap: 8px; }
+  .dirty-pill {
+    display: none;
+    font-size: 12px;
+    color: var(--warn);
+    background: var(--warn-soft);
+    border: 1px solid var(--warn-border);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .dirty-pill.show { display: inline-block; }
+
+  .container {
+    padding: 22px 28px 56px;
+    max-width: 1080px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  .tab { display: none; }
+  .tab.active { display: block; }
+
+  /* Cards & Layout */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .metric {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+  }
+  .metric-label { font-size: 12px; color: var(--text-3); }
+  .metric-val { font-size: 20px; font-weight: 650; margin-top: 4px; color: var(--text); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 16px;
+    overflow: hidden;
+  }
+  .card-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .card-title { font-size: 14.5px; font-weight: 600; margin: 0; }
+  .card-desc { font-size: 12.5px; color: var(--text-3); margin: 2px 0 0; }
+  .card-body { padding: 16px 18px; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 140px; }
+
+  /* Form controls */
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+  .field label { font-size: 12px; font-weight: 500; color: var(--text-2); }
+  input[type=text], input[type=password], input[type=number], select, textarea {
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color .12s, box-shadow .12s;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  }
+  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; font-size: 12.5px; resize: vertical; }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+  .check input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .12s, border-color .12s;
+  }
+  .btn:hover { background: var(--surface-sub); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.danger { color: var(--err); border-color: var(--err-border); background: var(--surface); }
+  .btn.danger:hover { background: var(--err-soft); }
+  .btn.sm { padding: 4px 10px; font-size: 12px; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }
+  .btn.ghost:hover { background: var(--surface-sub); color: var(--text); }
+
+  /* Segmented control */
+  .seg {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg button {
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    padding: 5px 11px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .seg button.active {
+    background: var(--surface);
+    color: var(--accent);
+    box-shadow: 0 1px 2px rgba(15,23,42,.08);
+    font-weight: 600;
+  }
+
+  /* Badges */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--surface-sub);
+    color: var(--text-2);
+  }
+  .tag.ok { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok); }
+  .tag.err { background: var(--err-soft); border-color: var(--err-border); color: var(--err); }
+  .tag.info { background: var(--accent-soft); border-color: #bfdbfe; color: var(--accent); }
+  .tag.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th {
+    text-align: left;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-3);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-sub);
+    white-space: nowrap;
+  }
+  td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+  tr:last-child td { border-bottom: none; }
+  .add-row td { background: var(--surface-sub); }
+
+  /* Collapsible advanced sections */
+  details.adv {
+    margin-top: 14px;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }
+  details.adv summary {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-2);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  details.adv summary::before {
+    content: "+";
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  details.adv[open] summary::before { content: "-"; }
+  details.adv .adv-body { padding-top: 14px; }
+
+  /* Speaker card */
+  .sp-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .sp-divider { height: 1px; background: var(--border); }
+  .muted { color: var(--text-3); font-size: 12.5px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+  /* Log */
+  .log-wrap {
+    max-height: 260px;
+    overflow-y: auto;
+  }
+  .log-wrap td { padding: 6px 12px; font-size: 12.5px; }
+
+  /* Sub-block */
+  .sub-panel {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 14px;
+    background: var(--surface-sub);
+  }
+  .sub-panel h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    background: var(--text);
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    box-shadow: 0 8px 24px rgba(15,23,42,.2);
+    opacity: 0;
+    transform: translateY(8px);
+    transition: all .18s;
+    pointer-events: none;
+    z-index: 999;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { background: var(--err); }
+
+  /* Auth Overlay */
+  .auth-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 16px;
+  }
+  .auth-mask.show { display: flex; }
+  .auth-box {
+    width: 100%;
+    max-width: 360px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+  }
+  .auth-box h2 { margin: 0 0 6px; font-size: 16px; }
+  .auth-box p { margin: 0 0 14px; font-size: 12.5px; color: var(--text-3); }
+
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar {
+      position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border);
+      padding: 12px;
+    }
+    .brand { padding: 0 4px 10px; margin-bottom: 8px; }
+    .nav { flex-direction: row; flex-wrap: wrap; }
+    .nav-item { width: auto; }
+    .sidebar-meta { display: none; }
+    .topbar, .container { padding-left: 16px; padding-right: 16px; }
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-name">XiaoAI Hub</div>
+      <div class="brand-sub">本地语音与设备中枢</div>
+    </div>
+    <nav class="nav">
+      <button class="nav-item active" data-tab="devices">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="2" width="14" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg>
+        <span>设备与控制</span>
+      </button>
+      <button class="nav-item" data-tab="hijack">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+        <span>原厂文字劫持</span>
+      </button>
+      <button class="nav-item" data-tab="services">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <span>能力与服务</span>
+      </button>
+      <button class="nav-item" data-tab="system">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>系统与规则</span>
+      </button>
+      <button class="nav-item" data-tab="ota">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>固件与 OTA</span>
+      </button>
+    </nav>
+    <div class="sidebar-meta">
+      <div class="status-line"><span id="sb-dot" class="dot"></span><span id="sb-status">连接中</span></div>
+      <div id="sb-path" class="mono" style="word-break:break-all;"></div>
+      <button id="btn-logout" class="btn sm ghost" style="display:none;justify-content:flex-start;padding-left:0;" onclick="clearAdminToken()">清除本地口令</button>
+    </div>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 id="page-title">设备与控制</h1>
+        <span id="dirty-pill" class="dirty-pill">有未保存修改</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn" onclick="reloadAll()">刷新</button>
+        <button class="btn primary" onclick="saveFullConfig()">保存配置</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- TAB 1: 设备与控制 -->
+      <section id="tab-devices" class="tab active">
+        <div class="metrics">
+          <div class="metric">
+            <div class="metric-label">在线音箱</div>
+            <div class="metric-val" id="m-speakers">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">原厂劫持规则</div>
+            <div class="metric-val" id="m-hijack">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">本地曲库</div>
+            <div class="metric-val" id="m-tracks">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">MCP 扩展工具</div>
+            <div class="metric-val" id="m-mcp">-</div>
+          </div>
+        </div>
+
+        <div id="speakers-grid" class="grid-2" style="margin-bottom:16px;"></div>
+
+        <div id="ir-quick-card" class="card" style="display:none;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">红外快捷遥控</h2>
+              <p class="card-desc">点击按键通过对应音箱直接发射 38kHz 红外信号</p>
+            </div>
+          </div>
+          <div class="card-body" id="ir-quick-body"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">实时语音记录</h2>
+              <p class="card-desc">展示唤醒、原厂劫持命中、原厂放行与回复状态</p>
+            </div>
+            <button class="btn sm" onclick="clearEvents()">清空列表</button>
+          </div>
+          <div class="log-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:86px;">时间</th>
+                  <th style="width:90px;">设备</th>
+                  <th style="width:128px;">事件</th>
+                  <th>内容</th>
+                </tr>
+              </thead>
+              <tbody id="event-tbody">
+                <tr><td colspan="4" class="muted">暂无记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 原厂文字劫持 -->
+      <section id="tab-hijack" class="tab">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">原厂模式部分文字劫持</h2>
+              <p class="card-desc">仅在「原厂小爱」模式下生效：命中下表规则时零漏音拦截并交由本服务处理，其余语句完全保留原厂小爱体验</p>
+            </div>
+            <button class="btn primary sm" onclick="saveHijackOnly()">保存并下发至音箱</button>
+          </div>
+          <div class="card-body">
+            <div class="row" style="gap:24px;">
+              <div id="hj-speaker-checks" class="row" style="gap:18px;"></div>
+              <label class="check"><input type="checkbox" id="hj-continuous" onchange="markDirty()" /> 劫持回答后开启免唤醒追问</label>
+              <label class="check"><input type="checkbox" id="hj-include-fp" onchange="markDirty()" /> 同时劫持全部快路径关键词</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">劫持规则表</h2>
+              <p class="card-desc">音箱端本地毫秒级匹配，支持自动去除句末标点</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:120px;">匹配方式</th>
+                  <th>触发文字</th>
+                  <th style="width:130px;">剥离触发前缀</th>
+                  <th style="width:190px;">命中后处理</th>
+                  <th style="width:84px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="hj-table-body"></tbody>
+              <tfoot>
+                <tr class="add-row">
+                  <td>
+                    <select id="hj-new-type">
+                      <option value="^">前缀匹配</option>
+                      <option value="">包含匹配</option>
+                      <option value="=">精确匹配</option>
+                    </select>
+                  </td>
+                  <td>
+                    <input type="text" id="hj-new-text" placeholder="输入关键词，例如：帮我问 / 厨房灯 / 查一下" onkeydown="if(event.key==='Enter')addHijackRow()" />
+                  </td>
+                  <td>
+                    <label class="check"><input type="checkbox" id="hj-new-strip" /> 自动剥离</label>
+                  </td>
+                  <td class="muted">按快路径或大模型路由</td>
+                  <td>
+                    <button class="btn sm primary" onclick="addHijackRow()">添加</button>
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">真机匹配校验</h2>
+              <p class="card-desc">直接向在线音箱 C Bridge 发送测试句子，验证当前已下发规则的真实命中结果</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="row">
+              <select id="hj-test-speaker" style="width:180px;"></select>
+              <input type="text" id="hj-test-text" class="grow" placeholder="例如：帮我问明天杭州天气。 或 明天七点叫我起床。" onkeydown="if(event.key==='Enter')runHijackTest()" />
+              <button class="btn primary" onclick="runHijackTest()">测试</button>
+            </div>
+            <div id="hj-test-result" style="margin-top:10px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: 能力与服务 -->
+      <section id="tab-services" class="tab">
+        <!-- LLM -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">大模型对话</h2>
+              <p class="card-desc">处理文字劫持、原厂部分劫持与纯音频识别后的自然语言问答与工具调用</p>
+            </div>
+            <label class="check"><input type="checkbox" id="llm-enabled" onchange="markDirty()" /> 启用</label>
+          </div>
+          <div class="card-body">
+            <div class="grid-2">
+              <div class="field">
+                <label>协议</label>
+                <select id="llm-protocol" onchange="markDirty()">
+                  <option value="openai">OpenAI 兼容（OpenAI / DeepSeek / 通义 / Ollama）</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>模型名称</label>
+                <input type="text" id="llm-model" oninput="markDirty()" placeholder="gpt-4o-mini / deepseek-chat" />
+              </div>
+              <div class="field">
+                <label>Base URL</label>
+                <input type="text" id="llm-base-url" oninput="markDirty()" />
+              </div>
+              <div class="field">
+                <label>API Key</label>
+                <div class="row">
+                  <input type="password" id="llm-api-key" class="grow" oninput="markDirty()" />
+                  <button class="btn sm" onclick="toggleSecret('llm-api-key')">显示</button>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label>系统提示词（System Prompt）</label>
+              <textarea id="llm-prompt" rows="4" oninput="markDirty()"></textarea>
+            </div>
+
+            <details class="adv">
+              <summary>高级参数（推理开关、连续对话、灯效反馈）</summary>
+              <div class="adv-body">
+                <div class="grid-3">
+                  <div class="field"><label>Temperature</label><input type="number" step="0.1" id="llm-temp" oninput="markDirty()" /></div>
+                  <div class="field"><label>Max Tokens</label><input type="number" id="llm-max-tokens" oninput="markDirty()" /></div>
+                  <div class="field"><label>超时（秒）</label><input type="number" id="llm-timeout" oninput="markDirty()" /></div>
+                  <div class="field"><label>保留上下文轮数</label><input type="number" id="llm-history" oninput="markDirty()" /></div>
+                  <div class="field"><label>会话重置间隔（秒）</label><input type="number" id="llm-idle" oninput="markDirty()" /></div>
+                  <div class="field">
+                    <label>思考模式（Thinking）</label>
+                    <select id="llm-thinking-mode" onchange="markDirty()">
+                      <option value="auto">auto（默认，兼容全部接口）</option>
+                      <option value="disabled">disabled（关闭思考低延迟）</option>
+                      <option value="enabled">enabled（开启推理）</option>
+                    </select>
+                  </div>
+                  <div class="field"><label>Thinking Budget</label><input type="number" id="llm-thinking-budget" oninput="markDirty()" /></div>
+                  <div class="field"><label>追问超时（秒）</label><input type="number" id="dlg-timeout" oninput="markDirty()" /></div>
+                  <div class="field" style="justify-content:flex-end;">
+                    <div class="row">
+                      <label class="check"><input type="checkbox" id="dlg-continuous" onchange="markDirty()" /> 连续对话</label>
+                      <label class="check"><input type="checkbox" id="dlg-sync-tts" onchange="markDirty()" /> 同步 TTS</label>
+                    </div>
+                  </div>
+                </div>
+                <div class="row" style="margin:12px 0 8px;">
+                  <label class="check"><input type="checkbox" id="led-enabled" onchange="markDirty()" /> 启用音箱 LED 灯效</label>
+                </div>
+                <div class="grid-3">
+                  <div class="field"><label>监听灯效 ID</label><input type="number" id="led-listening" oninput="markDirty()" /></div>
+                  <div class="field"><label>说话灯效 ID</label><input type="number" id="led-user" oninput="markDirty()" /></div>
+                  <div class="field"><label>思考灯效 ID</label><input type="number" id="led-thinking" oninput="markDirty()" /></div>
+                  <div class="field"><label>播报灯效 ID</label><input type="number" id="led-speaking" oninput="markDirty()" /></div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Home Assistant, MCP & Tools -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">智能家居、MCP 与联网工具</h2>
+              <p class="card-desc">为大模型提供 Home Assistant 控制、多 MCP 工具扩展、和风天气与实时搜索</p>
+            </div>
+            <button class="btn sm" onclick="refreshMcp()">刷新 MCP 工具</button>
+          </div>
+          <div class="card-body">
+            <div class="grid-2" style="margin-bottom:14px;">
+              <div class="sub-panel">
+                <div class="row-between" style="margin-bottom:10px;">
+                  <h4 style="margin:0;">Home Assistant REST</h4>
+                  <label class="check"><input type="checkbox" id="ha-rest-enabled" onchange="markDirty()" /> 启用</label>
+                </div>
+                <div class="field"><label>服务地址</label><input type="text" id="ha-rest-url" placeholder="http://10.0.0.2:8123" oninput="markDirty()" /></div>
+                <div class="field">
+                  <label>长期访问令牌</label>
+                  <div class="row">
+                    <input type="password" id="ha-rest-token" class="grow" oninput="markDirty()" />
+                    <button class="btn sm" onclick="toggleSecret('ha-rest-token')">显示</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sub-panel">
+                <h4>天气与联网搜索</h4>
+                <div class="field"><label>和风天气 3d URL（含 key）</label><input type="text" id="ag-qw-url" oninput="markDirty()" /></div>
+                <div class="row-between" style="margin-bottom:8px;">
+                  <label class="check"><input type="checkbox" id="ag-ws-enabled" onchange="markDirty()" /> 启用 Tavily 搜索</label>
+                </div>
+                <div class="field">
+                  <label>Tavily API Key</label>
+                  <div class="row">
+                    <input type="password" id="ag-ws-key" class="grow" oninput="markDirty()" />
+                    <button class="btn sm" onclick="toggleSecret('ag-ws-key')">显示</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="row-between" style="margin-bottom:8px;">
+              <strong style="font-size:13px;">MCP 服务器列表</strong>
+              <button class="btn sm" onclick="addMcpServer()">添加服务器</button>
+            </div>
+            <div class="table-wrap" style="border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:10px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:60px;">启用</th>
+                    <th style="width:130px;">名称</th>
+                    <th>Endpoint URL</th>
+                    <th style="width:160px;">Token</th>
+                    <th style="width:160px;">工具白名单</th>
+                    <th style="width:68px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="mcp-tbody"></tbody>
+              </table>
+            </div>
+            <div class="muted" id="mcp-tools-summary">已发现 MCP 工具：0 个</div>
+
+            <details class="adv">
+              <summary>高级参数（时区、默认城市、超时）</summary>
+              <div class="adv-body grid-3">
+                <div class="field"><label>时区</label><input type="text" id="ag-tz" oninput="markDirty()" /></div>
+                <div class="field"><label>天气默认城市（留空自动定位）</label><input type="text" id="ag-qw-loc" oninput="markDirty()" /></div>
+                <div class="field"><label>HA 超时（秒）</label><input type="number" id="ha-rest-timeout" oninput="markDirty()" /></div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Music -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">音乐曲库与播放策略</h2>
+              <p class="card-desc">支持本地目录 Range 流、Navidrome 与网易云音乐 API</p>
+            </div>
+            <button class="btn sm" onclick="rescanMusic()">重新扫描本地曲库</button>
+          </div>
+          <div class="card-body">
+            <div class="grid-3" style="margin-bottom:14px;">
+              <div class="field">
+                <label>唤醒打断策略</label>
+                <select id="mus-int-mode" onchange="markDirty()">
+                  <option value="pause">暂停，对话后恢复</option>
+                  <option value="duck">压低音量，对话后恢复</option>
+                  <option value="none">不干预</option>
+                </select>
+              </div>
+              <div class="field"><label>降音比例（%）</label><input type="number" id="mus-duck-pct" oninput="markDirty()" /></div>
+              <div class="field" style="justify-content:flex-end;">
+                <div class="row" style="gap:14px;">
+                  <label class="check"><input type="checkbox" id="mus-auto-next" onchange="markDirty()" /> 曲终自动下一首</label>
+                  <label class="check"><input type="checkbox" id="mus-loop" onchange="markDirty()" /> 列表循环</label>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-3">
+              <div class="sub-panel">
+                <div class="row-between" style="margin-bottom:8px;">
+                  <h4 style="margin:0;">本地目录</h4>
+                  <label class="check"><input type="checkbox" id="mus-local-enabled" onchange="markDirty()" /> 启用</label>
+                </div>
+                <div class="field"><label>目录路径（每行一个）</label><textarea id="mus-local-dirs" rows="4" oninput="markDirty()"></textarea></div>
+              </div>
+
+              <div class="sub-panel">
+                <div class="row-between" style="margin-bottom:8px;">
+                  <h4 style="margin:0;">Navidrome</h4>
+                  <label class="check"><input type="checkbox" id="mus-nav-enabled" onchange="markDirty()" /> 启用</label>
+                </div>
+                <div class="field"><label>服务地址</label><input type="text" id="mus-nav-url" oninput="markDirty()" /></div>
+                <div class="field"><label>用户名</label><input type="text" id="mus-nav-user" oninput="markDirty()" /></div>
+                <div class="field"><label>密码</label><input type="password" id="mus-nav-pass" oninput="markDirty()" /></div>
+              </div>
+
+              <div class="sub-panel">
+                <div class="row-between" style="margin-bottom:8px;">
+                  <h4 style="margin:0;">网易云 API</h4>
+                  <label class="check"><input type="checkbox" id="mus-ne-enabled" onchange="markDirty()" /> 启用</label>
+                </div>
+                <div class="field"><label>API 地址</label><input type="text" id="mus-ne-url" oninput="markDirty()" /></div>
+                <div class="field">
+                  <label>登录方式</label>
+                  <select id="mus-ne-mode" onchange="markDirty()">
+                    <option value="captcha">短信验证码</option>
+                    <option value="phone_password">手机号密码</option>
+                    <option value="email">邮箱密码</option>
+                  </select>
+                </div>
+                <div class="field"><label>手机号 / 邮箱</label><input type="text" id="mus-ne-phone" oninput="markDirty()" /></div>
+                <div class="field"><label>密码（仅密码登录时填）</label><input type="password" id="mus-ne-pass" oninput="markDirty()" /></div>
+                <div class="field"><label>Cookie（可选）</label><input type="password" id="mus-ne-cookie" oninput="markDirty()" /></div>
+                <div class="row-between" style="margin-top:6px;">
+                  <label class="check"><input type="checkbox" id="mus-ne-autologin" onchange="markDirty()" /> 启动自动登录</label>
+                </div>
+                <div class="row" style="margin-top:8px;">
+                  <button class="btn sm" onclick="sendNeteaseCode()">发验证码</button>
+                  <input type="text" id="mus-ne-captcha" placeholder="验证码" style="width:86px;" />
+                  <button class="btn sm primary" onclick="loginNeteaseCode()">登录</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ASR -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">纯音频模式 ASR</h2>
+              <p class="card-desc">仅在「纯音频隔离 (llm_audio)」模式下需要；文字劫持与原厂部分劫持无需开启</p>
+            </div>
+            <label class="check"><input type="checkbox" id="asr-enabled" onchange="markDirty()" /> 启用</label>
+          </div>
+          <div class="card-body">
+            <div class="grid-2">
+              <div class="field">
+                <label>识别协议</label>
+                <select id="asr-provider" onchange="markDirty()">
+                  <option value="open_ai">open_ai（HTTP 上传 / Whisper / FunASR）</option>
+                  <option value="openai_realtime">openai_realtime（WebSocket 流式）</option>
+                </select>
+              </div>
+              <div class="field"><label>模型</label><input type="text" id="asr-model" oninput="markDirty()" /></div>
+              <div class="field"><label>Base URL</label><input type="text" id="asr-base-url" oninput="markDirty()" /></div>
+              <div class="field">
+                <label>API Key</label>
+                <div class="row">
+                  <input type="password" id="asr-api-key" class="grow" oninput="markDirty()" />
+                  <button class="btn sm" onclick="toggleSecret('asr-api-key')">显示</button>
+                </div>
+              </div>
+            </div>
+            <details class="adv">
+              <summary>高级参数（语言、采样率、VAD 阈值与缓冲）</summary>
+              <div class="adv-body">
+                <div class="grid-3">
+                  <div class="field"><label>语言</label><input type="text" id="asr-lang" oninput="markDirty()" /></div>
+                  <div class="field"><label>采样率（Hz）</label><input type="number" id="asr-rate" oninput="markDirty()" /></div>
+                  <div class="field"><label>超时（秒）</label><input type="number" id="asr-timeout" oninput="markDirty()" /></div>
+                  <div class="field"><label>失败重试次数</label><input type="number" min="0" max="3" id="asr-retries" oninput="markDirty()" /></div>
+                  <div class="field"><label>本地 VAD 阈值</label><input type="number" step="10" id="asr-vad-rms" oninput="markDirty()" /></div>
+                  <div class="field"><label>麦克风增益</label><input type="number" step="0.1" id="asr-gain" oninput="markDirty()" /></div>
+                  <div class="field"><label>前置缓冲（ms）</label><input type="number" id="asr-preroll" oninput="markDirty()" /></div>
+                  <div class="field"><label>静音判停（ms）</label><input type="number" id="asr-silence" oninput="markDirty()" /></div>
+                  <div class="field"><label>最短语音（ms）</label><input type="number" id="asr-min-speech" oninput="markDirty()" /></div>
+                  <div class="field"><label>最长录音（秒）</label><input type="number" id="asr-max-secs" oninput="markDirty()" /></div>
+                </div>
+                <div class="field"><label>识别提示词</label><input type="text" id="asr-prompt" oninput="markDirty()" /></div>
+                <div class="row" style="margin:10px 0 8px;">
+                  <label class="check"><input type="checkbox" id="asr-svad-enabled" onchange="markDirty()" /> 启用 Realtime 服务端 VAD</label>
+                </div>
+                <div class="grid-3">
+                  <div class="field"><label>Server VAD 阈值</label><input type="number" step="0.05" id="asr-svad-th" oninput="markDirty()" /></div>
+                  <div class="field"><label>Prefix Padding（ms）</label><input type="number" id="asr-svad-pad" oninput="markDirty()" /></div>
+                  <div class="field"><label>Silence Duration（ms）</label><input type="number" id="asr-svad-sil" oninput="markDirty()" /></div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: 系统与规则 -->
+      <section id="tab-system" class="tab">
+        <!-- Speakers & Server -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">音箱设备与网络</h2>
+              <p class="card-desc">管理接入的音箱列表与本服务局域网回调地址</p>
+            </div>
+            <button class="btn sm" onclick="addSpeakerRow()">添加音箱</button>
+          </div>
+          <div class="card-body">
+            <div class="grid-2" style="margin-bottom:14px;">
+              <div class="field"><label>局域网回调地址</label><input type="text" id="srv-public-url" oninput="markDirty()" /></div>
+              <div class="field">
+                <label>启动默认模式</label>
+                <select id="srv-default-mode" onchange="markDirty()">
+                  <option value="">保持音箱现状</option>
+                  <option value="native">原厂小爱 (native)</option>
+                  <option value="llm">全量文字 (llm)</option>
+                  <option value="llm_audio">纯音频隔离 (llm_audio)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Web 访问口令 admin_token（留空局域网免密）</label>
+                <div class="row">
+                  <input type="password" id="srv-admin-token" class="grow" oninput="markDirty()" />
+                  <button class="btn sm" onclick="toggleSecret('srv-admin-token')">显示</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>音箱桥接 Token（可选）</label>
+                <div class="row">
+                  <input type="password" id="srv-token" class="grow" oninput="markDirty()" />
+                  <button class="btn sm" onclick="toggleSecret('srv-token')">显示</button>
+                </div>
+              </div>
+            </div>
+            <div style="margin-bottom:12px;">
+              <label class="check"><input type="checkbox" id="srv-auto-reg" onchange="markDirty()" /> 启动时自动向音箱注册本服务 UDP 地址</label>
+            </div>
+            <div class="table-wrap" style="border:1px solid var(--border);border-radius:var(--radius-sm);">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:90px;">ID</th>
+                    <th style="width:140px;">名称</th>
+                    <th style="width:90px;">房间</th>
+                    <th style="width:130px;">IP 地址</th>
+                    <th style="width:86px;">端口</th>
+                    <th style="width:120px;">独立模式</th>
+                    <th style="width:76px;">部分劫持</th>
+                    <th style="width:68px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="speakers-cfg-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- IR Devices -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">红外码库</h2>
+              <p class="card-desc">支持音箱红外学习直接采集实体遥控器，或抓取刚通过米家发射的原始码值</p>
+            </div>
+            <div class="row">
+              <button class="btn sm" id="btn-ir-learn" onclick="learnIrFromSpeaker()">红外学习按键</button>
+              <button class="btn sm" onclick="grabLastIrFromSpeaker()">抓取上次米家码</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:120px;">设备名</th>
+                  <th style="width:100px;">发射音箱</th>
+                  <th style="width:100px;">按键名</th>
+                  <th>红外码值（38kHz CSV）</th>
+                  <th style="width:126px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="ir-cfg-tbody"></tbody>
+              <tfoot>
+                <tr class="add-row">
+                  <td><input type="text" id="ir-new-dev" placeholder="例如：厨房灯" /></td>
+                  <td><input type="text" id="ir-new-sp" placeholder="lx06" /></td>
+                  <td><input type="text" id="ir-new-cmd" placeholder="开 / 关" /></td>
+                  <td><input type="text" id="ir-new-code" placeholder="点击右上角红外学习自动填入，或手动粘贴 CSV" /></td>
+                  <td><button class="btn sm primary" onclick="addIrRow()">添加按键</button></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div id="ir-learn-status" class="card-body muted" style="display:none;border-top:1px solid var(--border);padding:10px 18px;"></div>
+        </div>
+
+        <!-- Fast Paths -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">本地快路径</h2>
+              <p class="card-desc">本地关键词匹配直接执行，延迟低于 20ms，不消耗大模型调用</p>
+            </div>
+            <button class="btn sm" onclick="addFastPath()">添加规则</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>触发词（逗号分隔）</th>
+                  <th style="width:120px;">动作类型</th>
+                  <th style="width:200px;">动作参数</th>
+                  <th style="width:170px;">语音回复（可留空）</th>
+                  <th style="width:68px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="fp-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Raw YAML -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">原始配置文件（config.yaml）</h2>
+              <p class="card-desc">直接查看或批量粘贴 YAML，保存前自动校验格式</p>
+            </div>
+            <button class="btn sm primary" onclick="saveRawYaml()">校验并保存 YAML</button>
+          </div>
+          <div class="card-body">
+            <textarea id="raw-yaml" rows="20"></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: 固件与 OTA -->
+      <section id="tab-ota" class="tab">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">官方固件查询与补丁重打包</h2>
+              <p class="card-desc">自动解包小米官方 OTA 固件，应用 SSH / Root / OTA 钩子 / 开机自启补丁并重新打包为可刷入镜像</p>
+            </div>
+            <button class="btn sm" onclick="loadOtaStatus()">刷新状态</button>
+          </div>
+          <div class="card-body">
+            <div class="grid-2" style="margin-bottom:14px;">
+              <div class="sub-panel">
+                <h4>方式一：拉取小米官方最新固件</h4>
+                <div class="row" style="margin-bottom:10px;">
+                  <select id="ota-model" style="width:190px;">
+                    <option value="LX06">LX06（小爱音箱 Pro）</option>
+                    <option value="OH2P">OH2P（Xiaomi 智能音箱 Pro）</option>
+                  </select>
+                  <button class="btn sm" onclick="checkOfficialOta()">查询最新版本</button>
+                  <button class="btn sm primary" id="btn-ota-official-build" onclick="startOfficialOtaBuild()">下载并重打包</button>
+                </div>
+                <div id="ota-official-info" class="muted">点击“查询最新版本”获取官方固件版本、大小、MD5 与下载地址（无需小米账号）。</div>
+              </div>
+              <div class="sub-panel">
+                <h4>方式二：上传本地官方 .bin 固件</h4>
+                <div class="row" style="margin-bottom:10px;">
+                  <input type="file" id="ota-file-input" accept=".bin" style="max-width:260px;padding:4px;" />
+                  <button class="btn sm primary" id="btn-ota-upload" onclick="uploadOtaBin()">上传并重打包</button>
+                </div>
+                <div class="muted">自动识别 mico_version 机型与版本号，校验分区大小上限（40 MB）和 /etc/shadow 密码哈希。</div>
+              </div>
+            </div>
+
+            <div class="sub-panel" style="margin-bottom:14px;">
+              <div class="row-between" style="margin-bottom:8px;">
+                <h4 style="margin:0;">打包任务状态</h4>
+                <span id="ota-job-badge" class="tag">空闲</span>
+              </div>
+              <div id="ota-job-msg" class="muted" style="margin-bottom:8px;">尚无运行中的任务</div>
+              <pre id="ota-job-log" class="mono" style="margin:0;max-height:200px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;white-space:pre-wrap;word-break:break-all;display:none;"></pre>
+            </div>
+
+            <details class="adv">
+              <summary>OTA 打包环境与高级设置</summary>
+              <div class="adv-body">
+                <div id="ota-tools-row" class="row" style="margin-bottom:12px;gap:6px;"></div>
+                <div class="grid-3">
+                  <div class="field">
+                    <label>启用 OTA 打包服务</label>
+                    <label class="check-row"><input type="checkbox" id="ota-enabled" onchange="markDirty()" />允许 Web 与音箱钩子触发重打包</label>
+                  </div>
+                  <div class="field">
+                    <label>补丁工具目录（patcher_dir）</label>
+                    <input type="text" id="ota-patcher-dir" oninput="markDirty()" placeholder="../firmware/patcher" />
+                  </div>
+                  <div class="field">
+                    <label>产物缓存目录（work_dir）</label>
+                    <input type="text" id="ota-work-dir" oninput="markDirty()" placeholder="./data/ota" />
+                  </div>
+                </div>
+                <div class="field" style="max-width:360px;">
+                  <label>打包写入的 SSH root 密码（可选）</label>
+                  <div class="secret-wrap">
+                    <input type="password" id="ota-ssh-pass" oninput="markDirty()" placeholder="留空则沿用 firmware/patcher/.env 中的 SSH_PASSWORD" />
+                    <button type="button" class="btn sm" onclick="toggleSecret('ota-ssh-pass')">显示</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">已打包固件产物</h2>
+              <p class="card-desc">可直接下载 root-patched.squashfs 与配套内核用于 USB 刷机，或由音箱 OTA 钩子命中缓存秒级下发</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:76px;">机型</th>
+                  <th style="width:96px;">版本</th>
+                  <th style="width:90px;">rootfs 大小</th>
+                  <th>SHA256</th>
+                  <th style="width:155px;">构建时间</th>
+                  <th style="width:210px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="ota-builds-tbody">
+                <tr><td colspan="6" class="muted">暂无打包产物</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">音箱端 OTA 自动保留 Root 钩子</h2>
+              <p class="card-desc">补丁固件默认未创建 /data/ota-hook.sh（自动阻止原厂静默升级）；启用后原厂 OTA 将经由本服务自动补丁并校验 SHA256 后刷入非活动槽位</p>
+            </div>
+            <button class="btn sm" onclick="previewOtaHook()">查看钩子脚本</button>
+          </div>
+          <div class="card-body">
+            <div class="grid-2">
+              <div class="sub-panel">
+                <h4>在音箱 SSH 中启用 OTA 钩子</h4>
+                <div class="mono" id="ota-cmd-enable" style="background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;word-break:break-all;margin-bottom:8px;">-</div>
+                <button class="btn sm" onclick="copyOtaCmd('ota-cmd-enable')">复制启用命令</button>
+              </div>
+              <div class="sub-panel">
+                <h4>升级完成后锁定原厂 OTA（推荐）</h4>
+                <div class="mono" id="ota-cmd-disable" style="background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;word-break:break-all;margin-bottom:8px;">/data/init.sh ota-hook disable</div>
+                <button class="btn sm" onclick="copyOtaCmd('ota-cmd-disable')">复制锁定命令</button>
+              </div>
+            </div>
+            <pre id="ota-hook-preview" class="mono" style="display:none;margin:12px 0 0;max-height:240px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;white-space:pre;"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="auth-mask" class="auth-mask">
+  <div class="auth-box">
+    <h2>访问验证</h2>
+    <p>服务端已启用 admin_token 保护，请输入口令继续管理。</p>
+    <div class="field">
+      <label>访问口令</label>
+      <input type="password" id="auth-token-input" placeholder="输入 config.yaml 中的 admin_token" onkeydown="if(event.key==='Enter')submitAdminToken()" />
+    </div>
+    <div id="auth-err" class="muted" style="color:var(--err);min-height:18px;margin-bottom:8px;"></div>
+    <div class="row-between">
+      <span class="muted">口令仅存于当前浏览器</span>
+      <button class="btn primary" onclick="submitAdminToken()">验证进入</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let stateCfg = null;
+let liveSpeakers = [];
+let mcpTools = [];
+let lastEventId = 0;
+let eventBuffer = [];
+let isDirty = false;
+
+const tabTitles = {
+  devices: '设备与控制',
+  hijack: '原厂文字劫持',
+  services: '能力与服务',
+  system: '系统与规则',
+  ota: '固件与 OTA'
+};
+
+let otaPollTimer = null;
+let lastOfficialOta = null;
+
+function switchTab(tab) {
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + tab));
+  document.getElementById('page-title').textContent = tabTitles[tab] || 'XiaoAI Hub';
+  if (tab === 'ota') {
+    loadOtaStatus();
+  }
+}
+
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function markDirty(val = true) {
+  isDirty = val;
+  document.getElementById('dirty-pill').classList.toggle('show', val);
+}
+
+function toast(msg, isErr = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function toggleSecret(id) {
+  const el = document.getElementById(id);
+  el.type = el.type === 'password' ? 'text' : 'password';
+}
+
+const AUTH_STORAGE_KEY = 'xiaoai_hub_admin_token';
+
+function getAdminToken() {
+  return localStorage.getItem(AUTH_STORAGE_KEY) || '';
+}
+
+function showAuthModal(msg = '') {
+  document.getElementById('auth-err').textContent = msg;
+  document.getElementById('auth-mask').classList.add('show');
+  setTimeout(() => document.getElementById('auth-token-input').focus(), 40);
+}
+
+function hideAuthModal() {
+  document.getElementById('auth-mask').classList.remove('show');
+  document.getElementById('auth-err').textContent = '';
+}
+
+async function submitAdminToken() {
+  const tok = document.getElementById('auth-token-input').value.trim();
+  if (!tok) return;
+  localStorage.setItem(AUTH_STORAGE_KEY, tok);
+  document.getElementById('btn-logout').style.display = 'inline-flex';
+  hideAuthModal();
+  await reloadAll();
+  await pollEvents();
+}
+
+function clearAdminToken() {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+  document.getElementById('btn-logout').style.display = 'none';
+  toast('已清除本地访问口令');
+  reloadAll();
+}
+
+async function api(path, opts = {}) {
+  const tok = getAdminToken();
+  const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
+  if (tok) headers['X-Admin-Token'] = tok;
+  const res = await fetch(path, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    showAuthModal(tok ? '口令不正确，请重新输入' : '');
+    throw new Error(data.error || '需要访问口令');
+  }
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || ('HTTP ' + res.status));
+  }
+  return data;
+}
+
+async function reloadAll() {
+  try {
+    const [cfgRes, spRes] = await Promise.all([api('/api/config'), api('/api/speakers')]);
+    stateCfg = cfgRes.config;
+    liveSpeakers = spRes.speakers || [];
+    mcpTools = cfgRes.mcp_tools || [];
+
+    document.getElementById('raw-yaml').value = cfgRes.yaml || '';
+    document.getElementById('sb-path').textContent = cfgRes.config_path || '';
+    document.getElementById('sb-dot').className = 'dot ok';
+    document.getElementById('sb-status').textContent = '服务正常';
+
+    const onlineCount = liveSpeakers.filter(s => s.online).length;
+    document.getElementById('m-speakers').textContent = `${onlineCount} / ${liveSpeakers.length}`;
+    document.getElementById('m-tracks').textContent = String(cfgRes.local_tracks ?? 0);
+    document.getElementById('m-mcp').textContent = String(mcpTools.length);
+
+    populateForms();
+    renderDashboard();
+    renderHijackTable();
+    renderMcpTable();
+    renderSpeakersCfg();
+    renderIrCfg();
+    renderFastPaths();
+    updateHijackMetric();
+    markDirty(false);
+  } catch (e) {
+    document.getElementById('sb-dot').className = 'dot err';
+    document.getElementById('sb-status').textContent = '连接失败';
+    toast('加载失败：' + e.message, true);
+  }
+}
+
+function updateHijackMetric() {
+  if (!stateCfg) return;
+  const hj = stateCfg.native_hijack || {};
+  let cnt = 0;
+  if (hj.enabled) {
+    const set = new Set((hj.rules || []).filter(Boolean));
+    if (hj.include_fast_paths) {
+      (stateCfg.fast_paths || []).forEach(fp => (fp.keywords || []).forEach(k => k && set.add(k)));
+    }
+    cnt = set.size;
+  }
+  document.getElementById('m-hijack').textContent = hj.enabled ? `${cnt} 条` : '已停用';
+}
+
+function populateForms() {
+  const c = stateCfg;
+  const hj = c.native_hijack || {};
+  document.getElementById('hj-include-fp').checked = !!hj.include_fast_paths;
+  document.getElementById('hj-continuous').checked = !!hj.continuous_dialog;
+
+  document.getElementById('llm-enabled').checked = !!c.llm.enabled;
+  document.getElementById('llm-protocol').value = c.llm.protocol || 'openai';
+  document.getElementById('llm-model').value = c.llm.model || '';
+  document.getElementById('llm-base-url').value = c.llm.base_url || '';
+  document.getElementById('llm-api-key').value = c.llm.api_key || '';
+  document.getElementById('llm-temp').value = c.llm.temperature ?? 0.5;
+  document.getElementById('llm-max-tokens').value = c.llm.max_tokens ?? 512;
+  document.getElementById('llm-timeout').value = c.llm.timeout_secs ?? 30;
+  document.getElementById('llm-history').value = c.llm.max_history_turns ?? 8;
+  document.getElementById('llm-idle').value = c.llm.session_idle_secs ?? 180;
+  document.getElementById('llm-thinking-mode').value = (c.llm.thinking && c.llm.thinking.mode) || 'auto';
+  document.getElementById('llm-thinking-budget').value = (c.llm.thinking && c.llm.thinking.budget_tokens) ?? 1024;
+  document.getElementById('llm-prompt').value = c.llm.system_prompt || '';
+
+  document.getElementById('dlg-continuous').checked = !!c.dialog.continuous_dialog;
+  document.getElementById('dlg-sync-tts').checked = !!c.dialog.sync_tts;
+  document.getElementById('dlg-timeout').value = c.dialog.followup_timeout_secs ?? 12;
+
+  document.getElementById('led-enabled').checked = !!c.led.enabled;
+  document.getElementById('led-listening').value = c.led.listening ?? 3;
+  document.getElementById('led-user').value = c.led.user_speaking ?? 4;
+  document.getElementById('led-thinking').value = c.led.thinking ?? 2;
+  document.getElementById('led-speaking').value = c.led.speaking ?? 5;
+
+  document.getElementById('asr-enabled').checked = !!c.asr.enabled;
+  document.getElementById('asr-provider').value = c.asr.provider || 'open_ai';
+  document.getElementById('asr-model').value = c.asr.model || '';
+  document.getElementById('asr-base-url').value = c.asr.base_url || '';
+  document.getElementById('asr-api-key').value = c.asr.api_key || '';
+  document.getElementById('asr-lang').value = c.asr.language || 'zh';
+  document.getElementById('asr-rate').value = c.asr.target_sample_rate ?? 16000;
+  document.getElementById('asr-prompt').value = c.asr.prompt || '';
+  document.getElementById('asr-timeout').value = c.asr.timeout_secs ?? 20;
+  document.getElementById('asr-retries').value = c.asr.retries ?? 1;
+  document.getElementById('asr-vad-rms').value = c.asr.vad_rms_threshold ?? 350;
+  document.getElementById('asr-gain').value = c.asr.mic_gain ?? 1.0;
+  document.getElementById('asr-preroll').value = c.asr.pre_roll_ms ?? 300;
+  document.getElementById('asr-silence').value = c.asr.vad_silence_ms ?? 1000;
+  document.getElementById('asr-min-speech').value = c.asr.min_speech_ms ?? 250;
+  document.getElementById('asr-max-secs').value = c.asr.max_audio_secs ?? 15;
+  const sv = c.asr.server_vad || {};
+  document.getElementById('asr-svad-enabled').checked = !!sv.enabled;
+  document.getElementById('asr-svad-th').value = sv.threshold ?? 0.5;
+  document.getElementById('asr-svad-pad').value = sv.prefix_padding_ms ?? 300;
+  document.getElementById('asr-svad-sil').value = sv.silence_duration_ms ?? 1000;
+
+  document.getElementById('ha-rest-enabled').checked = !!c.home_assistant.rest.enabled;
+  document.getElementById('ha-rest-url').value = c.home_assistant.rest.base_url || '';
+  document.getElementById('ha-rest-token').value = c.home_assistant.rest.token || '';
+  document.getElementById('ha-rest-timeout').value = c.home_assistant.rest.timeout_secs ?? 10;
+
+  document.getElementById('ag-tz').value = c.agent.timezone || 'Asia/Shanghai';
+  document.getElementById('ag-qw-url').value = c.agent.weather.qweather_url || '';
+  document.getElementById('ag-qw-loc').value = c.agent.weather.default_location || '';
+  document.getElementById('ag-ws-enabled').checked = !!c.agent.web_search.enabled;
+  document.getElementById('ag-ws-key').value = c.agent.web_search.api_key || '';
+
+  document.getElementById('mus-int-mode').value = c.music.interruption.mode || 'pause';
+  document.getElementById('mus-duck-pct').value = c.music.interruption.duck_percent ?? 25;
+  document.getElementById('mus-auto-next').checked = !!c.music.auto_next;
+  document.getElementById('mus-loop').checked = c.music.loop_playlist !== false;
+  document.getElementById('mus-local-enabled').checked = !!c.music.local.enabled;
+  document.getElementById('mus-local-dirs').value = (c.music.local.directories || []).join('\n');
+  document.getElementById('mus-nav-enabled').checked = !!c.music.navidrome.enabled;
+  document.getElementById('mus-nav-url').value = c.music.navidrome.base_url || '';
+  document.getElementById('mus-nav-user').value = c.music.navidrome.username || '';
+  document.getElementById('mus-nav-pass').value = c.music.navidrome.password || '';
+  document.getElementById('mus-ne-enabled').checked = !!c.music.netease.enabled;
+  document.getElementById('mus-ne-url').value = c.music.netease.api_base_url || '';
+  document.getElementById('mus-ne-mode').value = c.music.netease.login_mode || 'captcha';
+  document.getElementById('mus-ne-phone').value = c.music.netease.phone || c.music.netease.account || '';
+  document.getElementById('mus-ne-pass').value = c.music.netease.password || '';
+  document.getElementById('mus-ne-cookie').value = c.music.netease.cookie || '';
+  document.getElementById('mus-ne-autologin').checked = !!c.music.netease.login_on_start;
+
+  document.getElementById('srv-public-url').value = c.server.public_base_url || '';
+  document.getElementById('srv-token').value = c.server.bridge_token || '';
+  document.getElementById('srv-admin-token').value = c.server.admin_token || '';
+  document.getElementById('srv-default-mode').value = c.server.default_mode || '';
+  document.getElementById('srv-auto-reg').checked = !!c.server.auto_register_nas;
+  document.getElementById('btn-logout').style.display = getAdminToken() ? 'inline-flex' : 'none';
+
+  const ota = c.ota || { enabled: true, patcher_dir: '../firmware/patcher', work_dir: './data/ota', ssh_password: '' };
+  document.getElementById('ota-enabled').checked = ota.enabled !== false;
+  document.getElementById('ota-patcher-dir').value = ota.patcher_dir || '../firmware/patcher';
+  document.getElementById('ota-work-dir').value = ota.work_dir || './data/ota';
+  document.getElementById('ota-ssh-pass').value = ota.ssh_password || '';
+
+  const spDef = (c.speakers[0] && c.speakers[0].id) || 'lx06';
+  if (!document.getElementById('ir-new-sp').value) {
+    document.getElementById('ir-new-sp').value = spDef;
+  }
+}
+
+function collectForms() {
+  const c = stateCfg;
+  c.native_hijack.enabled = true;
+  c.native_hijack.include_fast_paths = document.getElementById('hj-include-fp').checked;
+  c.native_hijack.continuous_dialog = document.getElementById('hj-continuous').checked;
+
+  c.llm.enabled = document.getElementById('llm-enabled').checked;
+  c.llm.protocol = document.getElementById('llm-protocol').value;
+  c.llm.model = document.getElementById('llm-model').value.trim();
+  c.llm.base_url = document.getElementById('llm-base-url').value.trim();
+  c.llm.api_key = document.getElementById('llm-api-key').value;
+  c.llm.temperature = parseFloat(document.getElementById('llm-temp').value) || 0.5;
+  c.llm.max_tokens = parseInt(document.getElementById('llm-max-tokens').value, 10) || 512;
+  c.llm.timeout_secs = parseInt(document.getElementById('llm-timeout').value, 10) || 30;
+  c.llm.max_history_turns = parseInt(document.getElementById('llm-history').value, 10) || 8;
+  c.llm.session_idle_secs = parseInt(document.getElementById('llm-idle').value, 10) || 180;
+  c.llm.thinking = {
+    mode: document.getElementById('llm-thinking-mode').value,
+    budget_tokens: parseInt(document.getElementById('llm-thinking-budget').value, 10) || 1024
+  };
+  c.llm.system_prompt = document.getElementById('llm-prompt').value;
+
+  c.dialog.continuous_dialog = document.getElementById('dlg-continuous').checked;
+  c.dialog.sync_tts = document.getElementById('dlg-sync-tts').checked;
+  c.dialog.followup_timeout_secs = parseInt(document.getElementById('dlg-timeout').value, 10) || 12;
+
+  c.led.enabled = document.getElementById('led-enabled').checked;
+  c.led.listening = parseInt(document.getElementById('led-listening').value, 10) || 3;
+  c.led.user_speaking = parseInt(document.getElementById('led-user').value, 10) || 4;
+  c.led.thinking = parseInt(document.getElementById('led-thinking').value, 10) || 2;
+  c.led.speaking = parseInt(document.getElementById('led-speaking').value, 10) || 5;
+
+  c.asr.enabled = document.getElementById('asr-enabled').checked;
+  c.asr.provider = document.getElementById('asr-provider').value;
+  c.asr.model = document.getElementById('asr-model').value.trim();
+  c.asr.base_url = document.getElementById('asr-base-url').value.trim();
+  c.asr.api_key = document.getElementById('asr-api-key').value;
+  c.asr.language = document.getElementById('asr-lang').value.trim() || 'zh';
+  c.asr.target_sample_rate = parseInt(document.getElementById('asr-rate').value, 10) || 16000;
+  c.asr.prompt = document.getElementById('asr-prompt').value;
+  c.asr.timeout_secs = parseInt(document.getElementById('asr-timeout').value, 10) || 20;
+  c.asr.retries = Math.max(0, Math.min(3, parseInt(document.getElementById('asr-retries').value, 10) || 0));
+  c.asr.vad_rms_threshold = parseFloat(document.getElementById('asr-vad-rms').value) || 350;
+  c.asr.mic_gain = parseFloat(document.getElementById('asr-gain').value) || 1.0;
+  c.asr.pre_roll_ms = parseInt(document.getElementById('asr-preroll').value, 10) || 300;
+  c.asr.vad_silence_ms = parseInt(document.getElementById('asr-silence').value, 10) || 1000;
+  c.asr.min_speech_ms = parseInt(document.getElementById('asr-min-speech').value, 10) || 250;
+  c.asr.max_audio_secs = parseInt(document.getElementById('asr-max-secs').value, 10) || 15;
+  c.asr.server_vad = {
+    enabled: document.getElementById('asr-svad-enabled').checked,
+    threshold: parseFloat(document.getElementById('asr-svad-th').value) || 0.5,
+    prefix_padding_ms: parseInt(document.getElementById('asr-svad-pad').value, 10) || 300,
+    silence_duration_ms: parseInt(document.getElementById('asr-svad-sil').value, 10) || 1000
+  };
+
+  c.home_assistant.rest.enabled = document.getElementById('ha-rest-enabled').checked;
+  c.home_assistant.rest.base_url = document.getElementById('ha-rest-url').value.trim();
+  c.home_assistant.rest.token = document.getElementById('ha-rest-token').value;
+  c.home_assistant.rest.timeout_secs = parseInt(document.getElementById('ha-rest-timeout').value, 10) || 10;
+
+  c.agent.timezone = document.getElementById('ag-tz').value.trim() || 'Asia/Shanghai';
+  c.agent.weather.qweather_url = document.getElementById('ag-qw-url').value.trim();
+  c.agent.weather.default_location = document.getElementById('ag-qw-loc').value.trim();
+  c.agent.web_search.enabled = document.getElementById('ag-ws-enabled').checked;
+  c.agent.web_search.api_key = document.getElementById('ag-ws-key').value.trim();
+
+  c.music.interruption.mode = document.getElementById('mus-int-mode').value;
+  c.music.interruption.duck_percent = parseInt(document.getElementById('mus-duck-pct').value, 10) || 25;
+  c.music.auto_next = document.getElementById('mus-auto-next').checked;
+  c.music.loop_playlist = document.getElementById('mus-loop').checked;
+  c.music.local.enabled = document.getElementById('mus-local-enabled').checked;
+  c.music.local.directories = document.getElementById('mus-local-dirs').value
+    .split('\n').map(s => s.trim()).filter(Boolean);
+  c.music.navidrome.enabled = document.getElementById('mus-nav-enabled').checked;
+  c.music.navidrome.base_url = document.getElementById('mus-nav-url').value.trim();
+  c.music.navidrome.username = document.getElementById('mus-nav-user').value.trim();
+  c.music.navidrome.password = document.getElementById('mus-nav-pass').value;
+  c.music.netease.enabled = document.getElementById('mus-ne-enabled').checked;
+  c.music.netease.api_base_url = document.getElementById('mus-ne-url').value.trim();
+  c.music.netease.login_mode = document.getElementById('mus-ne-mode').value;
+  const neIdent = document.getElementById('mus-ne-phone').value.trim();
+  if (c.music.netease.login_mode === 'email') {
+    c.music.netease.account = neIdent;
+  } else {
+    c.music.netease.phone = neIdent;
+    c.music.netease.account = neIdent;
+  }
+  c.music.netease.password = document.getElementById('mus-ne-pass').value;
+  c.music.netease.cookie = document.getElementById('mus-ne-cookie').value;
+  c.music.netease.login_on_start = document.getElementById('mus-ne-autologin').checked;
+
+  c.server.public_base_url = document.getElementById('srv-public-url').value.trim();
+  c.server.bridge_token = document.getElementById('srv-token').value;
+  c.server.admin_token = document.getElementById('srv-admin-token').value.trim();
+  c.server.default_mode = document.getElementById('srv-default-mode').value;
+  c.server.auto_register_nas = document.getElementById('srv-auto-reg').checked;
+  c.ota = {
+    enabled: document.getElementById('ota-enabled').checked,
+    patcher_dir: document.getElementById('ota-patcher-dir').value.trim() || '../firmware/patcher',
+    work_dir: document.getElementById('ota-work-dir').value.trim() || './data/ota',
+    ssh_password: document.getElementById('ota-ssh-pass').value
+  };
+}
+
+/* Dashboard */
+function renderDashboard() {
+  const grid = document.getElementById('speakers-grid');
+  const testSel = document.getElementById('hj-test-speaker');
+  const prevSel = testSel.value;
+  testSel.innerHTML = '';
+
+  if (!liveSpeakers.length) {
+    grid.innerHTML = '<div class="card"><div class="card-body muted">尚未添加音箱，请前往「系统与规则」添加设备 IP。</div></div>';
+  } else {
+    grid.innerHTML = liveSpeakers.map(sp => {
+      const opt = document.createElement('option');
+      opt.value = sp.id;
+      opt.textContent = `${sp.name} (${sp.id})`;
+      testSel.appendChild(opt);
+
+      const m = sp.mode || '';
+      const mus = sp.music || {};
+      const nowPlaying = mus.current ? `${mus.current.title} - ${mus.current.artist}` : '空闲';
+      return `
+        <div class="sp-card">
+          <div class="row-between">
+            <div>
+              <strong>${esc(sp.name)}</strong>
+              <span class="muted" style="margin-left:6px;">${esc(sp.room || sp.id)} / ${esc(sp.ip)}</span>
+            </div>
+            <span class="tag ${sp.online ? 'ok' : 'err'}">
+              <span class="dot ${sp.online ? 'ok' : 'err'}"></span>
+              ${sp.online ? '在线' : '离线'}
+            </span>
+          </div>
+
+          <div class="row-between">
+            <div class="seg">
+              <button class="${m==='native'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','native')">原厂小爱</button>
+              <button class="${m==='llm'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','llm')">全量文字</button>
+              <button class="${m==='llm_audio'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','llm_audio')">纯音频</button>
+            </div>
+            <button class="btn ghost sm" onclick="switchTab('hijack')">管理规则</button>
+          </div>
+
+          <div class="row-between" style="padding:8px 10px;background:var(--surface-sub);border:1px solid var(--border);border-radius:var(--radius-sm);">
+            <label class="check" style="${m==='native'?'':'opacity:.55;cursor:not-allowed;'}">
+              <input type="checkbox" ${sp.partial_hijack?'checked':''} ${m==='native'?'':'disabled'}
+                onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
+              <span>部分文字劫持</span>
+            </label>
+            <span class="muted">${m==='native' ? (sp.partial_hijack ? `已生效 ${sp.hijack_count ?? 0} 条规则` : '未勾选，纯原厂小爱') : '仅原厂小爱模式生效'}</span>
+          </div>
+
+          <div class="sp-divider"></div>
+
+          <div class="row">
+            <input type="text" id="tts-${esc(sp.id)}" class="grow" placeholder="输入文本发送语音播报" onkeydown="if(event.key==='Enter')sendTts('${esc(sp.id)}')" />
+            <button class="btn sm" onclick="sendTts('${esc(sp.id)}')">播报</button>
+          </div>
+
+          <div class="row">
+            <input type="text" id="mus-q-${esc(sp.id)}" class="grow" placeholder="搜索曲目或歌手播放" onkeydown="if(event.key==='Enter')playQuery('${esc(sp.id)}')" />
+            <button class="btn sm" onclick="playQuery('${esc(sp.id)}')">播放</button>
+          </div>
+
+          <div class="row-between">
+            <div class="row">
+              <button class="btn sm" onclick="musicAct('${esc(sp.id)}','prev')">上一首</button>
+              <button class="btn sm" onclick="musicAct('${esc(sp.id)}','play')">继续</button>
+              <button class="btn sm" onclick="musicAct('${esc(sp.id)}','pause')">暂停</button>
+              <button class="btn sm" onclick="musicAct('${esc(sp.id)}','stop')">停止</button>
+              <button class="btn sm" onclick="musicAct('${esc(sp.id)}','next')">下一首</button>
+              <button class="btn sm" onclick="musicAct('${esc(sp.id)}','random')">随机</button>
+            </div>
+            <div class="row" style="gap:6px;">
+              <span class="muted">音量</span>
+              <input type="range" min="0" max="100" value="40" style="width:90px;" onchange="setVol('${esc(sp.id)}', this.value)" />
+            </div>
+          </div>
+
+          <div class="muted">当前播放：${esc(nowPlaying)}（队列 ${mus.queue_size ?? 0}）</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  if (prevSel && [...testSel.options].some(o => o.value === prevSel)) testSel.value = prevSel;
+
+  // Quick IR Card
+  const irDevs = Object.entries(stateCfg.ir_devices || {});
+  const irCard = document.getElementById('ir-quick-card');
+  if (!irDevs.length) {
+    irCard.style.display = 'none';
+  } else {
+    irCard.style.display = 'block';
+    const defSp = (liveSpeakers[0] && liveSpeakers[0].id) || 'lx06';
+    document.getElementById('ir-quick-body').innerHTML = irDevs.map(([devName, dev]) => {
+      const spId = dev.speaker_id || defSp;
+      const cmds = Object.keys(dev.commands || {});
+      return `
+        <div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border);">
+          <div><strong>${esc(devName)}</strong> <span class="muted">(${esc(spId)})</span></div>
+          <div class="row">
+            ${cmds.map(cmd => `<button class="btn sm" onclick="fireIr('${esc(spId)}','${esc(devName)}','${esc(cmd)}')">${esc(cmd)}</button>`).join('')}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+}
+
+async function setSpeakerMode(id, mode) {
+  try {
+    await api(`/api/speakers/${encodeURIComponent(id)}/mode`, { method: 'POST', body: JSON.stringify({ mode }) });
+    toast(`已将 ${id} 切换为 ${mode}`);
+    await reloadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function toggleSpeakerPartialHijack(id, enabled) {
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(id)}/partial_hijack`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled })
+    });
+    toast(enabled ? `${id} 已开启部分文字劫持（${r.synced} 条规则）` : `${id} 已关闭部分文字劫持`);
+    await reloadAll();
+  } catch (e) {
+    toast('切换失败：' + e.message, true);
+    await reloadAll();
+  }
+}
+
+async function sendTts(id) {
+  const inp = document.getElementById('tts-' + id);
+  const text = inp.value.trim();
+  if (!text) return;
+  try {
+    await api(`/api/speakers/${encodeURIComponent(id)}/tts`, { method: 'POST', body: JSON.stringify({ text }) });
+    inp.value = '';
+    toast('已发送播报');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setVol(id, vol) {
+  try {
+    await api(`/api/speakers/${encodeURIComponent(id)}/volume`, { method: 'POST', body: JSON.stringify({ volume: parseInt(vol, 10) }) });
+    toast(`音量已调整为 ${vol}%`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function musicAct(id, action) {
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(id)}/music`, { method: 'POST', body: JSON.stringify({ action }) });
+    toast(r.message || '操作成功');
+    await reloadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function playQuery(id) {
+  const inp = document.getElementById('mus-q-' + id);
+  const query = inp.value.trim();
+  if (!query) return;
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(id)}/play`, { method: 'POST', body: JSON.stringify({ query }) });
+    inp.value = '';
+    toast(r.message || '开始播放');
+    await reloadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function fireIr(speakerId, device, command) {
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(speakerId)}/ir`, {
+      method: 'POST',
+      body: JSON.stringify({ device, command })
+    });
+    toast(r.message || `已发送 ${device} ${command}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+/* Native Hijack Table */
+function parseRule(raw) {
+  if (raw.startsWith('^')) return { type: '^', text: raw.slice(1) };
+  if (raw.startsWith('=')) return { type: '=', text: raw.slice(1) };
+  return { type: '', text: raw };
+}
+
+function describeRoute(ruleText) {
+  const fps = stateCfg.fast_paths || [];
+  for (const fp of fps) {
+    if ((fp.keywords || []).some(k => k.includes(ruleText) || ruleText.includes(k))) {
+      const t = fp.action.type;
+      if (t === 'ir') return `快路径 / 红外 (${fp.action.device})`;
+      if (t === 'mode') return `快路径 / 切换模式`;
+      if (t.startsWith('music') || t === 'media') return `快路径 / 音乐控制`;
+      return '快路径';
+    }
+  }
+  return '大模型 / 工具路由';
+}
+
+function renderHijackTable() {
+  const spChecks = document.getElementById('hj-speaker-checks');
+  spChecks.innerHTML = (liveSpeakers || []).map(sp => `
+    <label class="check">
+      <input type="checkbox" ${sp.partial_hijack?'checked':''}
+        onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
+      <span>${esc(sp.name)}（${esc(sp.id)}）部分文字劫持</span>
+    </label>
+  `).join('');
+
+  const tbody = document.getElementById('hj-table-body');
+  const rules = (stateCfg.native_hijack && stateCfg.native_hijack.rules) || [];
+  const strips = new Set((stateCfg.native_hijack && stateCfg.native_hijack.strip_prefixes) || []);
+
+  if (!rules.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">暂无劫持规则，请在下方添加。</td></tr>';
+  } else {
+    tbody.innerHTML = rules.map((raw, i) => {
+      const p = parseRule(raw);
+      const isStripped = strips.has(p.text);
+      return `
+        <tr>
+          <td>
+            <select onchange="updateHijackRow(${i}, this.value, null)">
+              <option value="^" ${p.type==='^'?'selected':''}>前缀匹配</option>
+              <option value="" ${p.type===''?'selected':''}>包含匹配</option>
+              <option value="=" ${p.type==='='?'selected':''}>精确匹配</option>
+            </select>
+          </td>
+          <td>
+            <input type="text" value="${esc(p.text)}" onchange="updateHijackRow(${i}, null, this.value)" />
+          </td>
+          <td>
+            ${p.type === '^'
+              ? `<label class="check"><input type="checkbox" ${isStripped?'checked':''} onchange="toggleStripPrefix('${esc(p.text)}', this.checked)" /> 剥离前缀</label>`
+              : '<span class="muted">-</span>'}
+          </td>
+          <td><span class="tag">${esc(describeRoute(p.text))}</span></td>
+          <td><button class="btn sm danger" onclick="deleteHijackRow(${i})">删除</button></td>
+        </tr>
+      `;
+    }).join('');
+  }
+  updateHijackMetric();
+}
+
+function updateHijackRow(index, newType, newText) {
+  const cur = parseRule(stateCfg.native_hijack.rules[index]);
+  const oldText = cur.text;
+  const type = newType !== null ? newType : cur.type;
+  const text = (newText !== null ? newText : cur.text).trim();
+  if (!text) return;
+  stateCfg.native_hijack.rules[index] = type + text;
+  if (oldText !== text && stateCfg.native_hijack.strip_prefixes) {
+    const idx = stateCfg.native_hijack.strip_prefixes.indexOf(oldText);
+    if (idx >= 0) stateCfg.native_hijack.strip_prefixes[idx] = text;
+  }
+  markDirty();
+  renderHijackTable();
+}
+
+function toggleStripPrefix(text, enabled) {
+  stateCfg.native_hijack.strip_prefixes = stateCfg.native_hijack.strip_prefixes || [];
+  const arr = stateCfg.native_hijack.strip_prefixes;
+  const idx = arr.indexOf(text);
+  if (enabled && idx < 0) arr.push(text);
+  if (!enabled && idx >= 0) arr.splice(idx, 1);
+  markDirty();
+}
+
+function addHijackRow() {
+  const type = document.getElementById('hj-new-type').value;
+  const inp = document.getElementById('hj-new-text');
+  const strip = document.getElementById('hj-new-strip').checked;
+  const text = inp.value.trim();
+  if (!text) return;
+  const rule = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
+  stateCfg.native_hijack.rules = stateCfg.native_hijack.rules || [];
+  if (!stateCfg.native_hijack.rules.includes(rule)) {
+    stateCfg.native_hijack.rules.push(rule);
+  }
+  if (strip && rule.startsWith('^')) {
+    toggleStripPrefix(rule.slice(1), true);
+  }
+  inp.value = '';
+  document.getElementById('hj-new-strip').checked = false;
+  markDirty();
+  renderHijackTable();
+}
+
+function deleteHijackRow(index) {
+  const p = parseRule(stateCfg.native_hijack.rules[index]);
+  stateCfg.native_hijack.rules.splice(index, 1);
+  if (stateCfg.native_hijack.strip_prefixes) {
+    const idx = stateCfg.native_hijack.strip_prefixes.indexOf(p.text);
+    if (idx >= 0) stateCfg.native_hijack.strip_prefixes.splice(idx, 1);
+  }
+  markDirty();
+  renderHijackTable();
+}
+
+async function saveHijackOnly() {
+  collectForms();
+  try {
+    const r = await api('/api/hijack', {
+      method: 'POST',
+      body: JSON.stringify({ ...stateCfg.native_hijack, persist: true })
+    });
+    toast(`已保存并下发 ${r.effective_count} 条规则`);
+    await reloadAll();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+}
+
+async function runHijackTest() {
+  const spId = document.getElementById('hj-test-speaker').value;
+  const text = document.getElementById('hj-test-text').value.trim();
+  if (!spId || !text) return;
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(spId)}/hijack/test`, {
+      method: 'POST',
+      body: JSON.stringify({ text })
+    });
+    document.getElementById('hj-test-result').innerHTML = r.matched
+      ? `<span class="tag ok">命中劫持：原厂将静音拦截，转交本服务处理</span>`
+      : `<span class="tag">未命中：保持原厂小爱正常响应</span>`;
+  } catch (e) {
+    document.getElementById('hj-test-result').innerHTML = `<span class="tag err">校验失败：${esc(e.message)}</span>`;
+  }
+}
+
+/* MCP Servers */
+function renderMcpTable() {
+  const tbody = document.getElementById('mcp-tbody');
+  const srvs = (stateCfg.mcp && stateCfg.mcp.servers) || [];
+  if (!srvs.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无 MCP 服务器</td></tr>';
+  } else {
+    tbody.innerHTML = srvs.map((s, i) => `
+      <tr>
+        <td><input type="checkbox" ${s.enabled?'checked':''} onchange="stateCfg.mcp.servers[${i}].enabled=this.checked;markDirty()" /></td>
+        <td><input type="text" value="${esc(s.name)}" onchange="stateCfg.mcp.servers[${i}].name=this.value;markDirty()" /></td>
+        <td><input type="text" value="${esc(s.url)}" onchange="stateCfg.mcp.servers[${i}].url=this.value;markDirty()" /></td>
+        <td><input type="password" value="${esc(s.token||'')}" onchange="stateCfg.mcp.servers[${i}].token=this.value;markDirty()" /></td>
+        <td><input type="text" value="${esc((s.tools||[]).join(','))}" placeholder="留空表示全部" onchange="stateCfg.mcp.servers[${i}].tools=this.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean);markDirty()" /></td>
+        <td><button class="btn sm danger" onclick="stateCfg.mcp.servers.splice(${i},1);markDirty();renderMcpTable()">删除</button></td>
+      </tr>
+    `).join('');
+  }
+  const names = mcpTools.map(t => t.name).join('、');
+  document.getElementById('mcp-tools-summary').textContent =
+    mcpTools.length ? `已发现 ${mcpTools.length} 个 MCP 工具：${names}` : '已发现 MCP 工具：0 个';
+}
+
+function addMcpServer() {
+  stateCfg.mcp.servers = stateCfg.mcp.servers || [];
+  stateCfg.mcp.servers.push({ name: 'home_assistant', enabled: true, url: 'http://10.0.0.2:8123/api/mcp', token: '', timeout_secs: 15, tools: [] });
+  markDirty();
+  renderMcpTable();
+}
+
+async function refreshMcp() {
+  try {
+    const r = await api('/api/mcp/refresh', { method: 'POST' });
+    mcpTools = r.tools || [];
+    document.getElementById('m-mcp').textContent = String(mcpTools.length);
+    renderMcpTable();
+    toast(`已刷新 MCP，共 ${r.count} 个工具`);
+  } catch (e) { toast(e.message, true); }
+}
+
+/* System: Speakers, IR, Fast Paths */
+function renderSpeakersCfg() {
+  const tbody = document.getElementById('speakers-cfg-tbody');
+  const list = stateCfg.speakers || [];
+  tbody.innerHTML = list.map((s, i) => `
+    <tr>
+      <td><input type="text" value="${esc(s.id)}" onchange="stateCfg.speakers[${i}].id=this.value;markDirty()" /></td>
+      <td><input type="text" value="${esc(s.name)}" onchange="stateCfg.speakers[${i}].name=this.value;markDirty()" /></td>
+      <td><input type="text" value="${esc(s.room||'')}" onchange="stateCfg.speakers[${i}].room=this.value;markDirty()" /></td>
+      <td><input type="text" value="${esc(s.ip)}" onchange="stateCfg.speakers[${i}].ip=this.value;markDirty()" /></td>
+      <td><input type="number" value="${s.ctrl_port ?? 19527}" onchange="stateCfg.speakers[${i}].ctrl_port=parseInt(this.value,10)||19527;markDirty()" /></td>
+      <td>
+        <select onchange="stateCfg.speakers[${i}].mode=this.value;markDirty()">
+          ${[['','跟随全局'],['native','原厂小爱'],['llm','全量文字'],['llm_audio','纯音频']]
+            .map(([v,l]) => `<option value="${v}" ${(s.mode||'')===v?'selected':''}>${l}</option>`).join('')}
+        </select>
+      </td>
+      <td><input type="checkbox" ${s.partial_hijack!==false?'checked':''} onchange="stateCfg.speakers[${i}].partial_hijack=this.checked;markDirty()" /></td>
+      <td><button class="btn sm danger" onclick="stateCfg.speakers.splice(${i},1);markDirty();renderSpeakersCfg()">删除</button></td>
+    </tr>
+  `).join('') || '<tr><td colspan="8" class="muted">暂无音箱</td></tr>';
+}
+
+function addSpeakerRow() {
+  stateCfg.speakers.push({ id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '10.0.0.55', ctrl_port: 19527, mode: '', partial_hijack: true });
+  markDirty();
+  renderSpeakersCfg();
+}
+
+function renderIrCfg() {
+  const tbody = document.getElementById('ir-cfg-tbody');
+  const rows = [];
+  for (const [devName, dev] of Object.entries(stateCfg.ir_devices || {})) {
+    for (const [cmd, code] of Object.entries(dev.commands || {})) {
+      rows.push({ devName, sp: dev.speaker_id || '', cmd, code });
+    }
+  }
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">暂无红外码值</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${esc(r.devName)}</strong></td>
+      <td class="mono">${esc(r.sp || '-')}</td>
+      <td>${esc(r.cmd)}</td>
+      <td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.code)}">${esc(r.code)}</td>
+      <td>
+        <div class="row">
+          <button class="btn sm" onclick="fireIr('${esc(r.sp || 'lx06')}','${esc(r.devName)}','${esc(r.cmd)}')">发射</button>
+          <button class="btn sm danger" onclick="deleteIrCmd('${esc(r.devName)}','${esc(r.cmd)}')">删除</button>
+        </div>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function addIrRow() {
+  const dev = document.getElementById('ir-new-dev').value.trim();
+  const sp = document.getElementById('ir-new-sp').value.trim();
+  const cmd = document.getElementById('ir-new-cmd').value.trim();
+  const code = document.getElementById('ir-new-code').value.trim();
+  if (!dev || !cmd || !code) return toast('请填写设备名、按键名和红外码值', true);
+  stateCfg.ir_devices[dev] = stateCfg.ir_devices[dev] || { speaker_id: sp, commands: {} };
+  if (sp) stateCfg.ir_devices[dev].speaker_id = sp;
+  stateCfg.ir_devices[dev].commands[cmd] = code;
+  document.getElementById('ir-new-cmd').value = '';
+  document.getElementById('ir-new-code').value = '';
+  markDirty();
+  renderIrCfg();
+  renderDashboard();
+}
+
+function deleteIrCmd(devName, cmd) {
+  if (!stateCfg.ir_devices[devName]) return;
+  delete stateCfg.ir_devices[devName].commands[cmd];
+  if (!Object.keys(stateCfg.ir_devices[devName].commands).length) {
+    delete stateCfg.ir_devices[devName];
+  }
+  markDirty();
+  renderIrCfg();
+  renderDashboard();
+}
+
+function resolveIrSpeakerId() {
+  const v = document.getElementById('ir-new-sp').value.trim();
+  if (v) return v;
+  return (stateCfg && stateCfg.speakers && stateCfg.speakers[0] && stateCfg.speakers[0].id) || 'lx06';
+}
+
+async function learnIrFromSpeaker() {
+  const spId = resolveIrSpeakerId();
+  const btn = document.getElementById('btn-ir-learn');
+  const st = document.getElementById('ir-learn-status');
+  btn.disabled = true;
+  st.style.display = 'block';
+  st.textContent = `已向音箱 ${spId} 开启红外接收，请在 15 秒内将实体遥控器对准音箱按一下目标按键...`;
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(spId)}/ir/learn`, {
+      method: 'POST',
+      body: JSON.stringify({ timeout_secs: 15 })
+    });
+    document.getElementById('ir-new-sp').value = spId;
+    document.getElementById('ir-new-code').value = r.code;
+    st.textContent = `采集成功（${r.code.split(',').length} 段脉冲），请填写设备名与按键名后点击「添加按键」并保存。`;
+    toast('红外按键采集成功');
+  } catch (e) {
+    st.textContent = '采集失败：' + e.message;
+    toast('红外学习失败：' + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function grabLastIrFromSpeaker() {
+  const spId = resolveIrSpeakerId();
+  const st = document.getElementById('ir-learn-status');
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(spId)}/ir/last`);
+    document.getElementById('ir-new-sp').value = spId;
+    document.getElementById('ir-new-code').value = r.code;
+    st.style.display = 'block';
+    st.textContent = `已读取音箱 ${spId} 最近一次发射的红外码（${r.code.split(',').length} 段脉冲），请填写名称后添加。`;
+    toast('已抓取上次红外码');
+  } catch (e) {
+    toast('抓取失败：' + e.message, true);
+  }
+}
+
+function renderFastPaths() {
+  const tbody = document.getElementById('fp-tbody');
+  const fps = stateCfg.fast_paths || [];
+  tbody.innerHTML = fps.map((fp, i) => {
+    const t = fp.action.type;
+    let params = '<span class="muted">-</span>';
+    if (t === 'ir') {
+      params = `<div class="row"><input type="text" style="width:92px;" value="${esc(fp.action.device||'')}" placeholder="设备" onchange="stateCfg.fast_paths[${i}].action.device=this.value;markDirty()" />
+                <input type="text" style="width:76px;" value="${esc(fp.action.command||'')}" placeholder="按键" onchange="stateCfg.fast_paths[${i}].action.command=this.value;markDirty()" /></div>`;
+    } else if (t === 'media') {
+      params = `<select onchange="stateCfg.fast_paths[${i}].action.op=this.value;markDirty()">
+        ${['play','pause','stop','next','prev','toggle'].map(op => `<option value="${op}" ${fp.action.op===op?'selected':''}>${op}</option>`).join('')}
+      </select>`;
+    } else if (t === 'mode') {
+      params = `<select onchange="stateCfg.fast_paths[${i}].action.mode=this.value;markDirty()">
+        ${['native','llm','llm_audio'].map(m => `<option value="${m}" ${fp.action.mode===m?'selected':''}>${m}</option>`).join('')}
+      </select>`;
+    } else if (t === 'volume') {
+      params = `<input type="number" value="${fp.action.value ?? 40}" onchange="stateCfg.fast_paths[${i}].action.value=parseInt(this.value,10)||40;markDirty()" />`;
+    }
+    return `
+      <tr>
+        <td><input type="text" value="${esc((fp.keywords||[]).join('，'))}" onchange="stateCfg.fast_paths[${i}].keywords=this.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);markDirty()" /></td>
+        <td>
+          <select onchange="changeFastPathType(${i}, this.value)">
+            ${[['ir','红外控制'],['media','媒体控制'],['volume','调节音量'],['music_next','下一首'],['music_prev','上一首'],['music_random','随机播放']]
+              .map(([v,l]) => `<option value="${v}" ${t===v?'selected':''}>${l}</option>`).join('')}
+          </select>
+        </td>
+        <td>${params}</td>
+        <td><input type="text" value="${esc(fp.reply||'')}" onchange="stateCfg.fast_paths[${i}].reply=this.value;markDirty()" /></td>
+        <td><button class="btn sm danger" onclick="stateCfg.fast_paths.splice(${i},1);markDirty();renderFastPaths()">删除</button></td>
+      </tr>
+    `;
+  }).join('') || '<tr><td colspan="5" class="muted">暂无快路径规则</td></tr>';
+}
+
+function changeFastPathType(i, type) {
+  const defaults = {
+    ir: { type: 'ir', device: '厨房灯', command: '开' },
+    media: { type: 'media', op: 'pause' },
+    mode: { type: 'mode', mode: 'llm' },
+    volume: { type: 'volume', value: 40 },
+    music_next: { type: 'music_next' },
+    music_prev: { type: 'music_prev' },
+    music_random: { type: 'music_random' }
+  };
+  stateCfg.fast_paths[i].action = defaults[type] || { type };
+  markDirty();
+  renderFastPaths();
+}
+
+function addFastPath() {
+  stateCfg.fast_paths.push({ keywords: ['新触发词'], action: { type: 'ir', device: '厨房灯', command: '开' }, reply: '好的' });
+  markDirty();
+  renderFastPaths();
+}
+
+/* Music & Netease */
+async function rescanMusic() {
+  try {
+    const r = await api('/api/music/rescan', { method: 'POST' });
+    document.getElementById('m-tracks').textContent = String(r.local_tracks);
+    toast(`扫描完成，共 ${r.local_tracks} 首曲目`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function sendNeteaseCode() {
+  try {
+    await saveFullConfig(true);
+    await api('/api/netease/send_code', { method: 'POST' });
+    toast('验证码已发送');
+  } catch (e) { toast('发送失败：' + e.message, true); }
+}
+
+async function loginNeteaseCode() {
+  const code = document.getElementById('mus-ne-captcha').value.trim();
+  if (!code) return toast('请输入短信验证码', true);
+  try {
+    await api('/api/netease/login', { method: 'POST', body: JSON.stringify({ code }) });
+    toast('网易云登录成功');
+  } catch (e) { toast('登录失败：' + e.message, true); }
+}
+
+/* Save */
+async function saveFullConfig(silent = false) {
+  if (!stateCfg) return;
+  collectForms();
+  try {
+    const r = await api('/api/config', { method: 'PUT', body: JSON.stringify(stateCfg) });
+    document.getElementById('raw-yaml').value = r.yaml || '';
+    markDirty(false);
+    if (r.ok && stateCfg.server.admin_token) {
+    localStorage.setItem(AUTH_STORAGE_KEY, stateCfg.server.admin_token);
+  } else if (r.ok && !stateCfg.server.admin_token) {
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+  }
+  if (!silent) toast(`配置已保存并生效（劫持规则 ${r.effective_hijack_count} 条）`);
+    await reloadAll();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+}
+
+async function saveRawYaml() {
+  const yaml = document.getElementById('raw-yaml').value;
+  try {
+    await api('/api/config/raw', { method: 'PUT', body: JSON.stringify({ yaml }) });
+    markDirty(false);
+    toast('YAML 校验通过并已生效');
+    await reloadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+/* Events */
+const kindLabel = {
+  WAKE: ['唤醒', 'info'],
+  NATIVE_HIJACK: ['原厂劫持', 'ok'],
+  NATIVE_ASR: ['原厂放行', ''],
+  ASR_FINAL: ['文字识别', 'info'],
+  AUDIO_ASR: ['音频识别', 'info'],
+  FAST_PATH: ['快路径', 'ok'],
+  LLM_REPLY: ['模型回复', 'info'],
+  MODE: ['模式切换', 'warn'],
+  SYNC: ['自动恢复', 'ok'],
+  CONFIG: ['配置更新', ''],
+  ota: ['固件 OTA', 'info'],
+  ERROR: ['异常', 'err']
+};
+
+/* OTA & Firmware */
+function fmtMB(bytes) {
+  if (!bytes) return '-';
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+async function loadOtaStatus() {
+  try {
+    const r = await api('/api/ota/status');
+    const o = r.ota;
+    const base = (r.public_base_url || window.location.origin).replace(/\/+$/, '');
+    const tokHint = r.admin_token_enabled ? ' <你的admin_token>' : '';
+    document.getElementById('ota-cmd-enable').textContent = `/data/init.sh ota-hook enable ${base}${tokHint}`;
+
+    const toolsRow = document.getElementById('ota-tools-row');
+    const tmap = (o.tools && o.tools.tools) || {};
+    const items = [['patcher脚本', !!(o.tools && o.tools.patcher_exists)], ...Object.entries(tmap)];
+    toolsRow.innerHTML = items.map(([k, ok]) =>
+      `<span class="tag ${ok ? 'ok' : 'err'}">${esc(k)}: ${ok ? '就绪' : '缺失'}</span>`
+    ).join('') + `<span class="tag ${o.ssh_password_configured ? 'ok' : 'warn'}">SSH密码: ${o.ssh_password_configured ? '已配置' : '默认 open-xiaoai'}</span>`;
+
+    const j = o.job || {};
+    const badge = document.getElementById('ota-job-badge');
+    const msg = document.getElementById('ota-job-msg');
+    const logEl = document.getElementById('ota-job-log');
+    if (j.running) {
+      badge.className = 'tag info';
+      badge.textContent = '执行中';
+      msg.textContent = j.message || '正在处理...';
+      if (!otaPollTimer) {
+        otaPollTimer = setInterval(loadOtaStatus, 1500);
+      }
+    } else {
+      if (otaPollTimer) {
+        clearInterval(otaPollTimer);
+        otaPollTimer = null;
+      }
+      if (j.stage === 'done') {
+        badge.className = 'tag ok';
+        badge.textContent = '已完成';
+        msg.textContent = j.message || '打包完成';
+      } else if (j.stage === 'error') {
+        badge.className = 'tag err';
+        badge.textContent = '失败';
+        msg.textContent = j.message || j.error || '打包失败';
+      } else {
+        badge.className = 'tag';
+        badge.textContent = '空闲';
+        msg.textContent = '尚无运行中的任务';
+      }
+    }
+    if (j.log_lines && j.log_lines.length) {
+      logEl.style.display = 'block';
+      logEl.textContent = j.log_lines.join('\n');
+      logEl.scrollTop = logEl.scrollHeight;
+    } else {
+      logEl.style.display = 'none';
+    }
+
+    const builds = o.builds || [];
+    const tbody = document.getElementById('ota-builds-tbody');
+    if (!builds.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无打包产物</td></tr>';
+    } else {
+      tbody.innerHTML = builds.map(b => {
+        const kerBtn = b.kernel_file
+          ? `<button class="btn sm" onclick="downloadOtaFile('${esc(b.id)}','${esc(b.kernel_file)}')">下载内核</button>`
+          : '';
+        return `
+          <tr>
+            <td><span class="tag info">${esc(b.model)}</span></td>
+            <td class="mono">${esc(b.version)}</td>
+            <td class="mono">${fmtMB(b.rootfs_size)}</td>
+            <td class="mono muted" title="${esc(b.rootfs_sha256)}">${esc((b.rootfs_sha256 || '').slice(0, 16))}...</td>
+            <td class="mono muted">${esc(b.created_at)}</td>
+            <td>
+              <div class="row">
+                <button class="btn sm primary" onclick="downloadOtaFile('${esc(b.id)}','root-patched.squashfs')">下载 rootfs</button>
+                ${kerBtn}
+                <button class="btn sm danger" onclick="deleteOtaBuild('${esc(b.id)}')">删除</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+  } catch (e) {
+    toast('获取 OTA 状态失败：' + e.message, true);
+  }
+}
+
+async function checkOfficialOta() {
+  const model = document.getElementById('ota-model').value;
+  const infoEl = document.getElementById('ota-official-info');
+  infoEl.textContent = '正在查询小米官方 OTA 服务器...';
+  try {
+    const r = await api(`/api/ota/check?model=${encodeURIComponent(model)}&version=1.0.0`);
+    const f = r.firmware;
+    lastOfficialOta = f;
+    infoEl.innerHTML = `最新版本：<b class="mono">${esc(f.model)} ${esc(f.version)}</b>（${fmtMB(f.size)}），文件 <span class="mono">${esc(f.filename)}</span>，MD5 <span class="mono">${esc(f.hash)}</span>`;
+  } catch (e) {
+    lastOfficialOta = null;
+    infoEl.textContent = '查询失败：' + e.message;
+    toast(e.message, true);
+  }
+}
+
+async function startOfficialOtaBuild() {
+  const model = document.getElementById('ota-model').value;
+  const payload = { model, version: '1.0.0' };
+  if (lastOfficialOta && lastOfficialOta.model === model) {
+    payload.url = lastOfficialOta.link;
+    payload.expected_md5 = lastOfficialOta.hash;
+  }
+  try {
+    await api('/api/ota/build', { method: 'POST', body: JSON.stringify(payload) });
+    toast('已启动官方固件拉取与补丁重打包任务');
+    await loadOtaStatus();
+  } catch (e) {
+    toast('启动失败：' + e.message, true);
+  }
+}
+
+async function uploadOtaBin() {
+  const input = document.getElementById('ota-file-input');
+  const file = input.files && input.files[0];
+  if (!file) return toast('请先选择本地官方 .bin 固件文件', true);
+  const btn = document.getElementById('btn-ota-upload');
+  btn.disabled = true;
+  btn.textContent = '上传中...';
+  try {
+    const headers = { 'Content-Type': 'application/octet-stream' };
+    const tok = getAdminToken();
+    if (tok) headers['X-Admin-Token'] = tok;
+    const res = await fetch(`/api/ota/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers,
+      body: file
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+    toast('固件已上传，开始自动解包与重打包');
+    input.value = '';
+    await loadOtaStatus();
+  } catch (e) {
+    toast('上传失败：' + e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '上传并重打包';
+  }
+}
+
+async function downloadOtaFile(buildId, filename) {
+  const url = `/api/ota/builds/${encodeURIComponent(buildId)}/${encodeURIComponent(filename)}`;
+  const tok = getAdminToken();
+  if (!tok) {
+    window.location.href = url;
+    return;
+  }
+  try {
+    const res = await fetch(url, { headers: { 'X-Admin-Token': tok } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) {
+    toast('下载失败：' + e.message, true);
+  }
+}
+
+async function deleteOtaBuild(buildId) {
+  if (!confirm(`确认删除产物 ${buildId}？`)) return;
+  try {
+    await api(`/api/ota/builds/${encodeURIComponent(buildId)}/delete`, { method: 'POST' });
+    toast('产物已删除');
+    await loadOtaStatus();
+  } catch (e) {
+    toast('删除失败：' + e.message, true);
+  }
+}
+
+async function previewOtaHook() {
+  const el = document.getElementById('ota-hook-preview');
+  if (el.style.display === 'block') {
+    el.style.display = 'none';
+    return;
+  }
+  try {
+    const headers = {};
+    const tok = getAdminToken();
+    if (tok) headers['X-Admin-Token'] = tok;
+    const res = await fetch('/api/ota/hook-script', { headers });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    el.textContent = await res.text();
+    el.style.display = 'block';
+  } catch (e) {
+    toast('获取脚本失败：' + e.message, true);
+  }
+}
+
+async function copyOtaCmd(id) {
+  const text = document.getElementById(id).textContent.trim();
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('命令已复制');
+  } catch (_) {
+    toast('请手动选中复制', true);
+  }
+}
+
+async function pollEvents() {
+  try {
+    const r = await api('/api/events?since=' + lastEventId);
+    const items = r.events || [];
+    if (items.length) {
+      lastEventId = items[items.length - 1].id;
+      eventBuffer.push(...items);
+      if (eventBuffer.length > 80) eventBuffer = eventBuffer.slice(-80);
+      renderEvents();
+    }
+  } catch (_) {}
+}
+
+function renderEvents() {
+  const tbody = document.getElementById('event-tbody');
+  if (!eventBuffer.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">暂无记录</td></tr>';
+    return;
+  }
+  tbody.innerHTML = [...eventBuffer].reverse().map(ev => {
+    const [lbl, cls] = kindLabel[ev.kind] || [ev.kind, ''];
+    return `
+      <tr>
+        <td class="mono muted">${esc(ev.ts)}</td>
+        <td class="mono">${esc(ev.speaker)}</td>
+        <td><span class="tag ${cls}">${esc(lbl)}</span></td>
+        <td>${esc(ev.text)}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function clearEvents() {
+  eventBuffer = [];
+  renderEvents();
+}
+
+reloadAll();
+pollEvents();
+setInterval(pollEvents, 2000);
+</script>
+</body>
+</html>

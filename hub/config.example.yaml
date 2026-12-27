@@ -1,0 +1,246 @@
+server:
+  udp_bind: "0.0.0.0:19528"
+  http_bind: "0.0.0.0:8080"
+  # 音箱拉取本服务内置音乐流时访问的局域网地址（Mac 或 NAS 的局域网 IP）
+  public_base_url: "http://10.0.0.8:8080"
+  # 可选：与音箱端 /tmp/xiaoai_bridge_token 保持一致（留空表示不启用 token 校验）
+  bridge_token: ""
+  # 可选：Web 控制台与 /api/* 访问口令（留空表示局域网免密访问；/media/* 音频流始终放行）
+  admin_token: ""
+  auto_register_nas: true
+  # 服务端统一下发的模式（修改并保存即自动热切，也可通过 HTTP POST /api/mode 切换）
+  # 可选: "" (保持音箱现状) | "native" (原厂小爱) | "llm" (文字劫持) | "llm_audio" (纯音频隔离)
+  default_mode: ""
+
+logging:
+  level: "info"
+  # 可选：写入带自动大小截断的日志文件；留空则仅输出到 stdout
+  path: ""
+  max_size_bytes: 2097152
+
+speakers:
+  - id: "lx06"
+    name: "小爱音箱Pro"
+    room: "客厅"
+    ip: "10.0.0.54"
+    ctrl_port: 19527
+    mode: ""
+    partial_hijack: true
+  # - id: "oh2p"
+  #   name: "Xiaomi智能音箱Pro"
+  #   room: "卧室"
+  #   ip: "10.0.0.xx"
+  #   ctrl_port: 19527
+  #   mode: ""
+  #   partial_hijack: true
+
+dialog:
+  # 播完回复后是否免二次唤醒自动进入下一轮连续对话
+  continuous_dialog: true
+  # 连续对话等待下一句开口的超时秒数（超时自动熄灯并恢复音乐）
+  followup_timeout_secs: 12
+  # 同步等待 TTS 播完再触发续聊/恢复音乐
+  sync_tts: true
+
+# 小爱原厂模式下的特定文字零漏音劫持（命中转交本服务；未命中100%走原厂小爱）
+# 服务端正常退出(Ctrl+C)时会自动清空音箱劫持表，防止服务离线时吞掉原厂语音
+native_hijack:
+  enabled: true
+  # 若为 true 则自动同步所有 fast_paths 关键词（注意会包含"下一首/暂停播放"等，默认关闭以免抢占小爱原生音乐控制）
+  include_fast_paths: false
+  # 劫持规则：默认包含匹配；^ 开头为前缀匹配；= 开头为精确匹配
+  rules:
+    - "^帮我问"
+    - "^请问"
+    - "^问一下"
+    - "^查一下"
+    - "^搜一下"
+    - "豆包"
+    - "大模型"
+    - "厨房灯"
+    - "NAS音乐"
+    - "本地音乐"
+  # 命中前缀规则后自动剥离的前缀（例如 "帮我问明天杭州天气" -> "明天杭州天气"）
+  strip_prefixes:
+    - "帮我问一下"
+    - "帮我问"
+    - "问一下"
+    - "请问"
+  # 小爱模式下单次劫持回答完是否免唤醒追问（false = 答完即保持纯原厂小爱）
+  continuous_dialog: false
+
+led:
+  enabled: true
+  listening: 3
+  user_speaking: 4
+  thinking: 2
+  speaking: 5
+
+# 外部 ASR 配置（仅 llm_audio 纯音频模式使用；llm 文字模式白嫖小米免费 ASR 无需开启）
+asr:
+  enabled: false
+  # 可选: "open_ai" (HTTP WAV 上传) 或 "openai_realtime" (WebSocket 流式实时识别)
+  provider: "open_ai"
+  base_url: "https://api.openai.com/v1"
+  api_key: "sk-replace-me"
+  model: "whisper-1"
+  language: "zh"
+  prompt: ""
+  timeout_secs: 20
+  retries: 1
+  target_sample_rate: 16000
+  # openai_realtime 模式下的服务端 VAD
+  server_vad:
+    enabled: true
+    prefix_padding_ms: 300
+    silence_duration_ms: 1000
+    threshold: 0.5
+  # 本地自适应底噪 + pre-roll 缓冲 VAD（open_ai 模式及 realtime server_vad=false 时生效）
+  vad_rms_threshold: 350.0
+  mic_gain: 1.0
+  pre_roll_ms: 300
+  vad_silence_ms: 1000
+  min_speech_ms: 250
+  max_audio_secs: 15
+
+llm:
+  enabled: false
+  # 可选: "openai" (兼容 OpenAI / DeepSeek / 通义 / 硅基流动 / Ollama) 或 "anthropic"
+  protocol: "openai"
+  base_url: "https://api.openai.com/v1"
+  api_key: "sk-replace-me"
+  model: "gpt-4o-mini"
+  temperature: 0.5
+  max_tokens: 512
+  timeout_secs: 30
+  max_history_turns: 8
+  session_idle_secs: 180
+  # 思考/推理开关: "auto" (默认兼容所有 OpenAI 接口) | "disabled" (关闭思考低延迟) | "enabled"
+  thinking:
+    mode: "auto"
+    budget_tokens: 1024
+  system_prompt: |
+    你是运行在家庭局域网里的智能语音助手，回复会直接通过小爱音箱朗读。
+    回答请简短、自然、口语化（通常 1~2 句话），不要输出 Markdown、代码块或多余符号。
+    查询时间调用 get_current_time；查询天气调用 get_weather；查实时新闻或资料调用 web_search；
+    控制智能家居优先调用 Home Assistant 或 MCP 工具；控制红外设备调用 ir_send；播放音乐调用 music_* 工具；
+    用户说再见、拜拜、不用了、先这样时，必须调用 end_conversation 工具并用一句简短告别回复。
+
+agent:
+  timezone: "Asia/Shanghai"
+  weather:
+    # 填入和风天气 3d 预报接口 URL（含 key 参数），留空则不注册 get_weather 工具
+    qweather_url: ""
+    default_location: ""
+    ip_lookup_url: "https://ipapi.co/json/"
+    timeout_secs: 6
+  web_search:
+    enabled: false
+    tavily_url: "https://api.tavily.com/search"
+    api_key: ""
+    timeout_secs: 10
+    max_results: 3
+    search_depth: "basic"
+
+home_assistant:
+  # 方式 1：Home Assistant 原生 REST API
+  rest:
+    enabled: false
+    base_url: "http://10.0.0.2:8123"
+    token: "your-ha-long-lived-access-token"
+    timeout_secs: 10
+  # 方式 2：兼容快捷配置（等价于在下方 mcp.servers 中添加一个名为 home_assistant 的服务器）
+  mcp:
+    enabled: false
+    url: "http://10.0.0.2:8123/mcp_server/sse"
+    token: ""
+    timeout_secs: 15
+
+# 多 MCP Server 自动发现与原生工具展开（支持 Streamable HTTP 与 Legacy /sse）
+mcp:
+  servers: []
+  # - name: "home_assistant"
+  #   enabled: true
+  #   url: "http://10.0.0.2:8123/api/mcp"
+  #   token: "your-ha-token"
+  #   timeout_secs: 15
+  #   tools: [] # 留空暴露全部工具，或填写白名单如 ["ha_search", "ha_call_service"]
+
+music:
+  # 唤醒打断策略: "pause" (暂停并在说完后恢复) | "duck" (压低音量并在说完后恢复) | "none"
+  interruption:
+    mode: "pause"
+    duck_percent: 25
+  # 播完当前歌曲自动切歌单下一首
+  auto_next: true
+  # 歌单播完后循环播放当前歌单（false 时自动随机续播）
+  loop_playlist: true
+  # 来源 1：直接扫描 NAS / Mac 本地音乐目录（内置 HTTP Range 流）
+  local:
+    enabled: true
+    directories:
+      - "/Users/yxl/Music"
+  # 来源 2：Navidrome / Subsonic API
+  navidrome:
+    enabled: false
+    base_url: "http://10.0.0.2:4533"
+    username: "admin"
+    password: "your-password"
+  # 来源 3：网易云音乐外部 API 服务（支持验证码 / 手机号密码 / 邮箱密码登录）
+  netease:
+    enabled: false
+    api_base_url: "http://127.0.0.1:3300"
+    login_mode: "captcha"
+    account: ""
+    phone: ""
+    password: ""
+    md5_password: ""
+    cookie: ""
+    login_on_start: false
+    default_level: "standard"
+    timeout_secs: 8
+
+# 本地红外码库（快路径 + 大模型 ir_send + HTTP API 共用）
+ir_devices:
+  厨房灯:
+    speaker_id: "lx06"
+    commands:
+      关: "9282,4951,500,1911,530,1938,504,661,534,686,535,726,439,688,513,719,441,694,535,1947,417,2074,338,802,469,1944,426,768,455,1988,485,669,588,1906,424,714,505,665,531,690,502,740,368,2137,394,1962,452,769,284,887,424,1989,451,1920,499,1936,501,1910,475,741,475,731,424,2138,244,2067,449,125000"
+      开: "9256,4968,507,1913,531,1906,499,776,420,659,528,699,498,686,506,660,533,667,562,1914,495,1915,502,663,531,1891,501,692,531,1917,448,822,446,1896,528,715,479,773,418,662,502,748,453,721,525,1867,557,734,481,1839,557,1879,531,1910,528,1909,500,1936,472,1947,467,659,504,1987,450,687,506,125000"
+
+# 本地快路径（<20ms 零延迟执行，不消耗 LLM Token）
+fast_paths:
+  - keywords: ["关闭厨房灯", "关厨房灯", "把厨房灯关了"]
+    action: { type: "ir", device: "厨房灯", command: "关" }
+    reply: "好的，已关闭厨房灯"
+  - keywords: ["打开厨房灯", "开厨房灯", "把厨房灯开了"]
+    action: { type: "ir", device: "厨房灯", command: "开" }
+    reply: "好的，已打开厨房灯"
+  - keywords: ["暂停播放", "暂停音乐", "先暂停"]
+    action: { type: "media", op: "pause" }
+    reply: ""
+  - keywords: ["继续播放", "恢复播放"]
+    action: { type: "media", op: "play" }
+    reply: ""
+  - keywords: ["停止播放", "别放了"]
+    action: { type: "media", op: "stop" }
+    reply: ""
+  - keywords: ["下一首", "切歌"]
+    action: { type: "music_next" }
+    reply: ""
+  - keywords: ["上一首"]
+    action: { type: "music_prev" }
+    reply: ""
+  - keywords: ["随便放首歌", "放点音乐", "随机播放音乐"]
+    action: { type: "music_random" }
+    reply: ""
+
+# 内置小米固件解包 / 打补丁 / OTA 重打包服务（供 Web 控制台与音箱 /data/ota-hook.sh 调用）
+ota:
+  enabled: true
+  # firmware/patcher 目录路径（相对 config.yaml 所在目录）
+  patcher_dir: "../firmware/patcher"
+  # 固件下载缓存与重打包产物存放目录
+  work_dir: "./data/ota"
+  # 可选：写入补丁固件的 SSH root 密码（留空则沿用 firmware/patcher/.env 中的 SSH_PASSWORD）
+  ssh_password: ""
