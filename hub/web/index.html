@@ -823,16 +823,20 @@
               <div class="sub-panel">
                 <div class="row-between" style="margin-bottom:10px;">
                   <h4 style="margin:0;">Home Assistant REST</h4>
-                  <label class="check"><input type="checkbox" id="ha-rest-enabled" onchange="markDirty()" /> 启用</label>
+                  <div class="row">
+                    <button type="button" class="btn sm" id="btn-ha-test" onclick="testHaConnection()">测试连接</button>
+                    <label class="check"><input type="checkbox" id="ha-rest-enabled" onchange="markDirty()" /> 启用</label>
+                  </div>
                 </div>
                 <div class="field"><label>服务地址</label><input type="text" id="ha-rest-url" placeholder="http://10.0.0.2:8123" oninput="markDirty()" /></div>
                 <div class="field">
                   <label>长期访问令牌</label>
-                  <div class="row">
+                  <div class="row" style="flex-wrap:nowrap;">
                     <input type="password" id="ha-rest-token" class="grow" oninput="markDirty()" />
-                    <button class="btn sm" onclick="toggleSecret('ha-rest-token')">显示</button>
+                    <button type="button" class="btn sm" onclick="toggleSecret('ha-rest-token')">显示</button>
                   </div>
                 </div>
+                <div id="ha-test-result" class="muted" style="font-size:12px;margin-top:8px;display:none;"></div>
               </div>
 
               <div class="sub-panel">
@@ -2972,6 +2976,37 @@ async function testLlmConnection() {
   } catch (e) {
     box.innerHTML = `<span class="tag err">连接失败</span> <span class="muted">${esc(e.message)}</span>`;
     toast('大模型连接测试失败', true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '测试连接';
+  }
+}
+
+async function testHaConnection() {
+  const btn = document.getElementById('btn-ha-test');
+  const box = document.getElementById('ha-test-result');
+  const base_url = document.getElementById('ha-rest-url').value.trim();
+  const token = document.getElementById('ha-rest-token').value.trim();
+  if (!base_url) return toast('请先填写 Home Assistant 地址', true);
+  if (!token) return toast('请先填写长期访问令牌', true);
+  btn.disabled = true;
+  btn.textContent = '测试中...';
+  box.style.display = 'block';
+  box.innerHTML = '<span class="tag info">正在连接 Home Assistant...</span>';
+  try {
+    const r = await api('/api/ha/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        base_url,
+        token,
+        timeout_secs: parseInt(document.getElementById('ha-rest-timeout').value, 10) || 10
+      })
+    });
+    box.innerHTML = `<span class="tag ok">连接正常 · ${r.latency_ms}ms</span> <span class="muted">共 ${r.entity_count} 个实体（可控 ${r.controllable_count} / 区域映射 ${r.area_mapped_count}）</span>`;
+    toast(`Home Assistant 连接正常（${r.entity_count} 个实体）`);
+  } catch (e) {
+    box.innerHTML = `<span class="tag err">连接失败</span> <span class="muted">${esc(e.message)}</span>`;
+    toast('Home Assistant 连接失败', true);
   } finally {
     btn.disabled = false;
     btn.textContent = '测试连接';

@@ -59,6 +59,10 @@ impl LlmEngine {
         self.sessions.lock().await.remove(speaker_id);
     }
 
+    pub async fn reset_all_sessions(&self) {
+        self.sessions.lock().await.clear();
+    }
+
     pub async fn fetch_models(
         &self,
         protocol: LlmProtocol,
@@ -265,15 +269,21 @@ impl LlmEngine {
 
         let history = self.load_history(cfg, &speaker.id).await;
         let specs = self.tools.tool_specs(cfg).await;
+        let ha_hint = if cfg.home_assistant.rest.enabled {
+            "\nHome Assistant 已启用：控制全屋灯、开关、空调、窗帘、插座等智能家居设备时，必须优先调用 ha_search 搜索实体（不建议限制 domain，因墙壁开关灯常属于 switch 域），再用 ha_call_service 执行控制；仅已配置的传统红外遥控设备才调用 ir_send。"
+        } else {
+            ""
+        };
         let system = format!(
-            "{}\n当前说话的音箱：{}（房间：{}）。",
+            "{}\n当前说话的音箱：{}（房间：{}）。{}",
             cfg.llm.system_prompt.trim(),
             speaker.name,
             if speaker.room.is_empty() {
                 "未指定"
             } else {
                 &speaker.room
-            }
+            },
+            ha_hint
         );
 
         let mut side_effects = TurnSideEffects::default();

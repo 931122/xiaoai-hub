@@ -220,12 +220,12 @@ impl ToolContext {
         if cfg.home_assistant.rest.enabled {
             specs.push(ToolSpec {
                 name: "ha_search".into(),
-                description: "搜索 Home Assistant 中的设备实体，返回 entity_id、friendly_name 与状态".into(),
+                description: "搜索 Home Assistant 中的设备实体（同时按房间区域和设备名匹配），返回 entity_id、friendly_name、area 与状态。注意：墙面智能开关控制的灯常为 switch 域，搜索时建议不传 domain".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "房间或设备名称关键词" },
-                        "domain": { "type": "string", "description": "可选 domain 如 light / switch / climate" }
+                        "query": { "type": "string", "description": "房间或设备名称关键词，例如 北卧室灯、北卧室空调、南卧室窗帘" },
+                        "domain": { "type": "string", "description": "可选 domain（不确定时请留空）" }
                     },
                     "required": ["query"]
                 }),
@@ -243,7 +243,7 @@ impl ToolContext {
             });
             specs.push(ToolSpec {
                 name: "ha_call_service".into(),
-                description: "调用 Home Assistant 服务控制设备（先用 ha_search 获取准确 entity_id）".into(),
+                description: "调用 Home Assistant 服务控制设备（先用 ha_search 获取准确 entity_id，domain 应与 entity_id 前缀一致如 switch/light/climate/cover）".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

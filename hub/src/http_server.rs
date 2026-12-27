@@ -25,6 +25,7 @@ use crate::events::EventLog;
 use crate::llm::{sort_models_for_asr, LlmEngine};
 use crate::ota::{render_speaker_ota_hook_script, OtaManager};
 use crate::protocol::SpeakerClient;
+use crate::tools::ha::HaClient;
 use crate::tools::ir::send_ir_command;
 use crate::tools::mcp::McpManager;
 use crate::tools::music::MusicManager;
@@ -39,6 +40,7 @@ pub struct HttpState {
     pub speaker_client: SpeakerClient,
     pub music: Arc<MusicManager>,
     pub mcp: Arc<McpManager>,
+    pub ha: Arc<HaClient>,
     pub llm: Arc<LlmEngine>,
     pub events: Arc<EventLog>,
     pub ota: Arc<OtaManager>,
@@ -58,6 +60,7 @@ pub fn build_router(state: HttpState) -> Router {
         .route("/api/llm/models", post(api_llm_models))
         .route("/api/llm/test", post(api_llm_test))
         .route("/api/asr/models", post(api_asr_models))
+        .route("/api/ha/test", post(api_ha_test))
         .route("/api/mcp/tools", get(list_mcp_tools))
         .route("/api/mcp/refresh", post(api_mcp_refresh))
         .route("/api/music/rescan", post(api_music_rescan))
@@ -477,6 +480,7 @@ async fn api_put_config(
     };
     let old_admin_token = state.config.read().await.server.admin_token.clone();
     *state.config.write().await = new_cfg.clone();
+    state.llm.reset_all_sessions().await;
     sync_runtime_with_config(&new_cfg, &state.music, &state.mcp, &state.speaker_client).await;
     if old_admin_token != new_cfg.server.admin_token {
         for sp in &new_cfg.speakers {
@@ -565,6 +569,7 @@ async fn api_put_config_raw(
         );
     }
     *state.config.write().await = parsed.clone();
+    state.llm.reset_all_sessions().await;
     sync_runtime_with_config(&parsed, &state.music, &state.mcp, &state.speaker_client).await;
     state
         .events
@@ -2187,6 +2192,37 @@ async fn api_asr_models(
                 })),
             )
         }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct TestHaReq {
+    base_url: Option<String>,
+    token: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+async fn api_ha_test(
+    State(state): State<HttpState>,
+    Json(req): Json<TestHaReq>,
+) -> impl IntoResponse {
+    let mut ha_cfg = state.config.read().await.home_assistant.rest.clone();
+    ha_cfg.enabled = true;
+    if let Some(u) = req.base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        ha_cfg.base_url = u;
+    }
+    if let Some(t) = req.token {
+        ha_cfg.token = t;
+    }
+    if let Some(to) = req.timeout_secs {
+        ha_cfg.timeout_secs = to;
+    }
+    match state.ha.test_connection(&ha_cfg).await {
+        Ok(v) => (StatusCode::OK, Json(v)),
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "ok": false, "error": err.to_string() })),

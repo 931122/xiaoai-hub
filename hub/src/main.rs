@@ -86,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
         suppress_reload_until_ms: suppress_reload_until_ms.clone(),
         speaker_client: speaker_client.clone(),
         music: music.clone(),
-        ha,
+        ha: ha.clone(),
         mcp: mcp.clone(),
         weather,
         web_search,
@@ -104,6 +104,7 @@ async fn main() -> anyhow::Result<()> {
     // Hot-reload config.yaml when edited externally (skips writes made by Web UI).
     let music_for_reload = music.clone();
     let mcp_for_reload = mcp.clone();
+    let llm_for_reload = llm.clone();
     let cfg_for_reload = shared_cfg.clone();
     let client_for_reload = speaker_client.clone();
     let rt_handle = tokio::runtime::Handle::current();
@@ -114,10 +115,12 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(move || {
             let music = music_for_reload.clone();
             let mcp = mcp_for_reload.clone();
+            let llm = llm_for_reload.clone();
             let shared = cfg_for_reload.clone();
             let client = client_for_reload.clone();
             rt_handle.spawn(async move {
                 let c = shared.read().await.clone();
+                llm.reset_all_sessions().await;
                 sync_runtime_with_config(&c, &music, &mcp, &client).await;
             });
         }),
@@ -153,6 +156,7 @@ async fn main() -> anyhow::Result<()> {
         speaker_client: speaker_client.clone(),
         music: music.clone(),
         mcp,
+        ha,
         llm,
         events: events.clone(),
         ota,
