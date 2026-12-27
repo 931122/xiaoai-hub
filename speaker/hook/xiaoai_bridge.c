@@ -4,6 +4,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -102,7 +104,9 @@ enum {
 #define DUCK_VOL_FILE   "/tmp/xiaoai_bridge_duck_vol"
 #define AUDIO_DUMP_FILE "/tmp/xiaoai_last_turn.audio"
 #define TEXT_DUMP_FILE  "/tmp/xiaoai_last_asr.txt"
+#define AIRPLAY_CONF    "/data/xiaoai/shairport-sync.conf"
 #define CTRL_UDP_PORT   19527
+#define HUB_DEFAULT_PORT 19528
 #define MAX_HIJACK_RULES 128
 #define MAX_HIJACK_LEN   96
 
@@ -156,6 +160,10 @@ static int g_hijack_rule_count = 0;
 static char g_bypass_rules[MAX_HIJACK_RULES][MAX_HIJACK_LEN];
 static int g_bypass_rule_count = 0;
 static time_t g_native_followup_until = 0;
+
+static char g_hw_model[32] = "UNKNOWN";
+static char g_hw_rom[32] = "unknown";
+static char g_hw_mac[24] = "unknown";
 
 static const ProtobufCFieldDescriptor *find_field(const ProtobufCMessageDescriptor *desc, const char *name) {
     if (!desc || desc->magic != PROTOBUF_C_MESSAGE_DESCRIPTOR_MAGIC) return NULL;
@@ -233,6 +241,130 @@ static void read_trimmed_file(const char *path, char *out, size_t sz) {
     out[n] = '\0';
     char *nl = strpbrk(out, "\r\n");
     if (nl) *nl = '\0';
+}
+
+static void parse_uci_option(const char *text, const char *opt_name, char *out, size_t out_sz) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "option %s", opt_name);
+    const char *p = strstr(text, pat);
+    if (!p) return;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t') p++;
+    char quote = 0;
+    if (*p == '\'' || *p == '"') quote = *p++;
+    size_t o = 0;
+    while (*p && o + 1 < out_sz) {
+        if (quote ? (*p == quote) : (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) break;
+        out[o++] = *p++;
+    }
+    out[o] = '\0';
+}
+
+static void init_device_identity(void) {
+    char ver_buf[1024];
+    ver_buf[0] = '\0';
+    int fd = open("/usr/share/mico/version", O_RDONLY);
+    if (fd < 0) fd = open("/etc/mico_version", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, ver_buf, sizeof(ver_buf) - 1);
+        close(fd);
+        if (n > 0) {
+            ver_buf[n] = '\0';
+            char model[32] = {0};
+            char rom[32] = {0};
+            parse_uci_option(ver_buf, "HARDWARE", model, sizeof(model));
+            parse_uci_option(ver_buf, "ROM", rom, sizeof(rom));
+            if (model[0]) {
+                for (size_t i = 0; model[i]; i++) {
+                    model[i] = (char)toupper((unsigned char)model[i]);
+                }
+                strncpy(g_hw_model, model, sizeof(g_hw_model) - 1);
+            }
+            if (rom[0]) {
+                strncpy(g_hw_rom, rom, sizeof(g_hw_rom) - 1);
+            }
+        }
+    }
+
+    const char *mac_paths[] = {
+        "/sys/class/net/wlan0/address",
+        "/sys/class/net/eth0/address",
+        "/sys/class/net/br-lan/address",
+        NULL
+    };
+    for (int i = 0; mac_paths[i]; i++) {
+        char mac[32];
+        read_trimmed_file(mac_paths[i], mac, sizeof(mac));
+        if (strlen(mac) == 17 && mac[2] == ':') {
+            for (size_t j = 0; mac[j]; j++) {
+                mac[j] = (char)tolower((unsigned char)mac[j]);
+            }
+            strncpy(g_hw_mac, mac, sizeof(g_hw_mac) - 1);
+            break;
+        }
+    }
+}
+
+static void read_encoded_device_name(char *out, size_t out_sz) {
+    char raw_name[64] = {0};
+    FILE *fp = fopen(AIRPLAY_CONF, "r");
+    if (fp) {
+        char line[192];
+        while (fgets(line, sizeof(line), fp)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "name", 4) == 0 && (p[4] == ' ' || p[4] == '\t' || p[4] == '=')) {
+                char *q1 = strchr(p, '"');
+                char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+                if (q1 && q2 && q2 > q1 + 1) {
+                    size_t len = (size_t)(q2 - (q1 + 1));
+                    if (len >= sizeof(raw_name)) len = sizeof(raw_name) - 1;
+                    memcpy(raw_name, q1 + 1, len);
+                    raw_name[len] = '\0';
+                    break;
+                }
+            }
+        }
+        fclose(fp);
+    }
+    if (!raw_name[0]) {
+        if (strcmp(g_hw_model, "LX06") == 0) {
+            strcpy(raw_name, "小爱音箱Pro");
+        } else if (strcmp(g_hw_model, "OH2P") == 0) {
+            strcpy(raw_name, "Xiaomi智能音箱Pro");
+        } else {
+            strncpy(raw_name, g_hw_model, sizeof(raw_name) - 1);
+        }
+    }
+    size_t o = 0;
+    for (const unsigned char *s = (const unsigned char *)raw_name; *s && o + 4 < out_sz; s++) {
+        if (*s == ' ' || *s == '\t') {
+            memcpy(out + o, "%20", 3);
+            o += 3;
+        } else if (*s == '%') {
+            memcpy(out + o, "%25", 3);
+            o += 3;
+        } else if (*s >= 0x21) {
+            out[o++] = (char)*s;
+        }
+    }
+    out[o] = '\0';
+}
+
+static int is_token_required(void) {
+    char expected[128];
+    read_trimmed_file(TOKEN_FILE, expected, sizeof(expected));
+    if (expected[0]) return 1;
+    const char *env = getenv("XIAOAI_BRIDGE_TOKEN");
+    return (env && *env) ? 1 : 0;
+}
+
+static void read_current_nas(char *out, size_t out_sz) {
+    read_trimmed_file(NAS_FILE, out, out_sz);
+    if (!out[0]) {
+        const char *env = getenv("XIAOAI_NAS_ADDR");
+        if (env && *env) strncpy(out, env, out_sz - 1);
+    }
 }
 
 static int get_mode(void) {
@@ -1337,10 +1469,78 @@ static void *control_thread_main(void *arg) {
         char reply_buf[2560];
         const char *reply = "ERR unknown\n";
         int deferred_reply = 0;
+
+        /* Allow read-only LAN discovery probe with or without TOK= header */
+        const char *probe_raw = raw;
+        if (strncmp(probe_raw, "TOK=", 4) == 0) {
+            const char *sp = strchr(probe_raw, ' ');
+            if (sp) probe_raw = sp + 1;
+        }
+        if (strcmp(probe_raw, "XIAOAI_DISCOVER") == 0 || strncmp(probe_raw, "XIAOAI_DISCOVER ", 16) == 0) {
+            const char *nonce = (strncmp(probe_raw, "XIAOAI_DISCOVER ", 16) == 0) ? (probe_raw + 16) : "-";
+            char safe_nonce[48] = {0};
+            size_t ni = 0;
+            for (const char *p = nonce; *p && ni + 1 < sizeof(safe_nonce); p++) {
+                if (isalnum((unsigned char)*p) || *p == '-' || *p == '_') safe_nonce[ni++] = *p;
+            }
+            if (!safe_nonce[0]) strcpy(safe_nonce, "-");
+            char nas_buf[64];
+            read_current_nas(nas_buf, sizeof(nas_buf));
+            char dev_name[128];
+            read_encoded_device_name(dev_name, sizeof(dev_name));
+            snprintf(reply_buf, sizeof(reply_buf),
+                     "OK discover proto=1 model=%s rom=%s mac=%s name=%s mode=%s auth=%d ctrl=%d nas=%s nonce=%s\n",
+                     g_hw_model, g_hw_rom, g_hw_mac, dev_name, mode_name(get_mode()),
+                     is_token_required(), CTRL_UDP_PORT, nas_buf[0] ? nas_buf : "unset", safe_nonce);
+            if (real_sendto_fn) {
+                real_sendto_fn(cfd, reply_buf, strlen(reply_buf), 0, (const struct sockaddr *)&peer, plen);
+            }
+            continue;
+        }
+
         const char *cmd = check_auth_and_strip(raw);
 
         if (!cmd) {
             reply = "ERR unauthorized\n";
+        } else if (strcmp(cmd, "CONNECT") == 0 || strncmp(cmd, "CONNECT ", 8) == 0) {
+            int hub_port = HUB_DEFAULT_PORT;
+            if (strncmp(cmd, "CONNECT ", 8) == 0) {
+                int parsed = atoi(cmd + 8);
+                if (parsed > 0 && parsed <= 65535) hub_port = parsed;
+            }
+            char sender_ip[INET_ADDRSTRLEN] = {0};
+            if (inet_ntop(AF_INET, &peer.sin_addr, sender_ip, sizeof(sender_ip)) && sender_ip[0]) {
+                char target[64];
+                int tlen = snprintf(target, sizeof(target), "%s:%d", sender_ip, hub_port);
+                int nfd = open(NAS_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (nfd >= 0 && tlen > 0) {
+                    write(nfd, target, (size_t)tlen);
+                    write(nfd, "\n", 1);
+                    close(nfd);
+                }
+                syslog(LOG_INFO, "[xiaoai_bridge] connected to hub %s", target);
+                char dev_name[128];
+                read_encoded_device_name(dev_name, sizeof(dev_name));
+                snprintf(reply_buf, sizeof(reply_buf),
+                         "OK connected nas=%s model=%s rom=%s mac=%s name=%s mode=%s\n",
+                         target, g_hw_model, g_hw_rom, g_hw_mac, dev_name, mode_name(get_mode()));
+                reply = reply_buf;
+            } else {
+                reply = "ERR invalid_peer\n";
+            }
+        } else if (strcmp(cmd, "DISCONNECT") == 0) {
+            unlink(NAS_FILE);
+            pthread_mutex_lock(&g_lock);
+            g_hijack_rule_count = 0;
+            g_bypass_rule_count = 0;
+            g_hijacked_dialog_id[0] = '\0';
+            g_bypassed_dialog_id[0] = '\0';
+            g_native_followup_until = 0;
+            save_hijack_rules_locked();
+            save_bypass_rules_locked();
+            pthread_mutex_unlock(&g_lock);
+            set_mode("native");
+            reply = "OK disconnected\n";
         } else if (strcmp(cmd, "MODE llm") == 0 || strcmp(cmd, "MODE llm_text") == 0) {
             set_mode("llm");
             reply = "OK mode=llm\n";
@@ -1358,18 +1558,18 @@ static void *control_thread_main(void *arg) {
             reply = "OK mode=native\n";
         } else if (strcmp(cmd, "STATUS") == 0) {
             char nas_buf[64];
-            read_trimmed_file(NAS_FILE, nas_buf, sizeof(nas_buf));
-            if (!nas_buf[0]) {
-                const char *env = getenv("XIAOAI_NAS_ADDR");
-                if (env && *env) strncpy(nas_buf, env, sizeof(nas_buf) - 1);
-            }
+            read_current_nas(nas_buf, sizeof(nas_buf));
             const char *nas_str = nas_buf[0] ? nas_buf : "unset";
+            char dev_name[128];
+            read_encoded_device_name(dev_name, sizeof(dev_name));
             pthread_mutex_lock(&g_lock);
             int hcnt = g_hijack_rule_count;
             int bcnt = g_bypass_rule_count;
             pthread_mutex_unlock(&g_lock);
-            snprintf(reply_buf, sizeof(reply_buf), "OK mode=%s speech_fd=%d codec=%s turn=%u hijack=%d bypass=%d nas=%s\n",
-                     mode_name(get_mode()), g_speech_fd, g_speech_codec, g_turn_seq, hcnt, bcnt, nas_str);
+            snprintf(reply_buf, sizeof(reply_buf),
+                     "OK mode=%s speech_fd=%d codec=%s turn=%u hijack=%d bypass=%d mac=%s model=%s rom=%s name=%s nas=%s\n",
+                     mode_name(get_mode()), g_speech_fd, g_speech_codec, g_turn_seq, hcnt, bcnt,
+                     g_hw_mac, g_hw_model, g_hw_rom, dev_name, nas_str);
             reply = reply_buf;
         } else if (strcmp(cmd, "HIJACK_CLEAR") == 0) {
             pthread_mutex_lock(&g_lock);
@@ -1582,11 +1782,71 @@ static void *control_thread_main(void *arg) {
     return NULL;
 }
 
+static void broadcast_announce_once(int bfd) {
+    resolve_symbols();
+    if (!real_sendto_fn) return;
+    char dev_name[128];
+    read_encoded_device_name(dev_name, sizeof(dev_name));
+    char pkt[512];
+    int len = snprintf(pkt, sizeof(pkt),
+                       "XIAOAI2 ANNOUNCE - 0 pcm16\nproto=1 model=%s rom=%s mac=%s name=%s mode=%s auth=%d ctrl=%d",
+                       g_hw_model, g_hw_rom, g_hw_mac, dev_name, mode_name(get_mode()),
+                       is_token_required(), CTRL_UDP_PORT);
+    if (len <= 0) return;
+
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) == 0 && ifap) {
+        for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+            if ((ifa->ifa_flags & IFF_LOOPBACK) || !(ifa->ifa_flags & IFF_UP)) continue;
+            if ((ifa->ifa_flags & IFF_BROADCAST) && ifa->ifa_broadaddr &&
+                ifa->ifa_broadaddr->sa_family == AF_INET) {
+                struct sockaddr_in dst = *(struct sockaddr_in *)ifa->ifa_broadaddr;
+                dst.sin_port = htons(HUB_DEFAULT_PORT);
+                real_sendto_fn(bfd, pkt, (size_t)len, 0, (const struct sockaddr *)&dst, sizeof(dst));
+            }
+        }
+        freeifaddrs(ifap);
+    }
+
+    struct sockaddr_in global_bcast;
+    memset(&global_bcast, 0, sizeof(global_bcast));
+    global_bcast.sin_family = AF_INET;
+    global_bcast.sin_port = htons(HUB_DEFAULT_PORT);
+    global_bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    real_sendto_fn(bfd, pkt, (size_t)len, 0, (const struct sockaddr *)&global_bcast, sizeof(global_bcast));
+}
+
+static void *announce_beacon_main(void *arg) {
+    (void)arg;
+    int bfd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (bfd < 0) return NULL;
+    int opt = 1;
+    setsockopt(bfd, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
+
+    const int delays[] = {2, 5, 10, 45};
+    int step = 0;
+    for (;;) {
+        int wait_s = delays[step < 3 ? step : 3];
+        if (step < 3) step++;
+        sleep((unsigned int)wait_s);
+
+        char nas_buf[64];
+        read_current_nas(nas_buf, sizeof(nas_buf));
+        /* Only announce when unbound; once Hub connects, zero background LAN broadcast */
+        if (!nas_buf[0]) {
+            broadcast_announce_once(bfd);
+        }
+    }
+    return NULL;
+}
+
 __attribute__((constructor))
 static void xiaoai_bridge_init(void) {
     openlog("xiaoai_bridge", LOG_PID | LOG_NDELAY, LOG_DAEMON);
     resolve_symbols();
     init_reflection_once();
+    init_device_identity();
     if (access(MODE_FILE, F_OK) != 0) {
         set_mode("native");
     }
@@ -1594,10 +1854,11 @@ static void xiaoai_bridge_init(void) {
     load_hijack_rules_locked();
     load_bypass_rules_locked();
     pthread_mutex_unlock(&g_lock);
-    pthread_t tid;
+    pthread_t tid, btid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_create(&tid, &attr, control_thread_main, NULL);
+    pthread_create(&btid, &attr, announce_beacon_main, NULL);
     pthread_attr_destroy(&attr);
 }

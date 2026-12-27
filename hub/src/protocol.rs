@@ -11,6 +11,7 @@ use tokio::time::timeout;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeEventTag {
     Wake,
+    Announce,
     AsrPartial,
     AsrFinal,
     NativeHijack,
@@ -55,6 +56,7 @@ pub fn parse_bridge_packet(pkt: &[u8], source_ip: String) -> Option<BridgeEvent>
 
     let tag = match tag_str {
         "WAKE" => BridgeEventTag::Wake,
+        "ANNOUNCE" => BridgeEventTag::Announce,
         "ASR_PARTIAL" => BridgeEventTag::AsrPartial,
         "ASR_FINAL" => BridgeEventTag::AsrFinal,
         "NATIVE_HIJACK" => BridgeEventTag::NativeHijack,
@@ -423,6 +425,26 @@ impl SpeakerClient {
             .send_cmd(ip, port, token, &format!("BYPASS_TEST {clean}"))
             .await?;
         Ok(reply.contains("match=1"))
+    }
+
+    pub async fn connect_hub(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+        hub_udp_port: u16,
+    ) -> anyhow::Result<String> {
+        self.send_cmd(ip, port, token, &format!("CONNECT {hub_udp_port}"))
+            .await
+    }
+
+    pub async fn disconnect_hub(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+    ) -> anyhow::Result<String> {
+        self.send_cmd(ip, port, token, "DISCONNECT").await
     }
 
     pub async fn register_nas(

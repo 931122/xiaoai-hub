@@ -384,7 +384,7 @@ impl MusicManager {
                 .resolve_track_by_id(cfg, sid)
                 .await
                 .ok_or_else(|| anyhow!("未找到 song_id 为「{sid}」的歌曲"))?;
-            let url = self.track_stream_url(cfg, &track).await?;
+            let url = self.track_stream_url(cfg, &track, Some(&speaker.ip)).await?;
             self.speaker_client
                 .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
                 .await?;
@@ -424,7 +424,7 @@ impl MusicManager {
             return Err(anyhow!("没有在曲库里找到与「{query}」相关的音乐"));
         }
         let first = tracks.remove(0);
-        let url = self.track_stream_url(cfg, &first).await?;
+        let url = self.track_stream_url(cfg, &first, Some(&speaker.ip)).await?;
         self.speaker_client
             .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
             .await?;
@@ -504,7 +504,7 @@ impl MusicManager {
     ) -> anyhow::Result<String> {
         let mut pool = self.collect_random_pool(cfg, count.clamp(1, 30)).await?;
         let first = pool.remove(0);
-        let url = self.track_stream_url(cfg, &first).await?;
+        let url = self.track_stream_url(cfg, &first, Some(&speaker.ip)).await?;
         self.speaker_client
             .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
             .await?;
@@ -588,7 +588,7 @@ impl MusicManager {
                 next
             }
         };
-        let url = self.track_stream_url(cfg, &next_track).await?;
+        let url = self.track_stream_url(cfg, &next_track, Some(&speaker.ip)).await?;
         self.speaker_client
             .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
             .await?;
@@ -618,7 +618,7 @@ impl MusicManager {
             q.idle_polls = 0;
             prev
         };
-        let url = self.track_stream_url(cfg, &prev_track).await?;
+        let url = self.track_stream_url(cfg, &prev_track, Some(&speaker.ip)).await?;
         self.speaker_client
             .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
             .await?;
@@ -830,10 +830,15 @@ impl MusicManager {
         Ok(pool)
     }
 
-    async fn track_stream_url(&self, cfg: &AppConfig, track: &Track) -> anyhow::Result<String> {
+    async fn track_stream_url(
+        &self,
+        cfg: &AppConfig,
+        track: &Track,
+        peer_ip: Option<&str>,
+    ) -> anyhow::Result<String> {
         match &track.source {
             TrackSource::Local(_) => {
-                let base = cfg.server.public_base_url.trim_end_matches('/');
+                let base = cfg.effective_http_base_url(peer_ip);
                 Ok(format!("{base}/media/{}", track.id))
             }
             TrackSource::Navidrome { song_id } => {

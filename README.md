@@ -4,7 +4,10 @@
 
 ## 核心能力
 
-- **音箱端极简部署**：音箱 `/data` 下仅保留 1 个统一控制脚本 `/data/init.sh` 与 1 个 `/data/xiaoai/` 目录（4 个文件，总计约 415 KB），无常驻脚本进程。
+- **私有局域网自动发现与双端零 IP 握手协议**：
+  - 音箱上电未绑定时自动发送 `ANNOUNCE` 信标，服务端支持局域网广播扫描（`XIAOAI_DISCOVER`）识别机型（`LX06`/`OH2P`）、固件版本与硬件 `MAC`。
+  - **老设备按 MAC 自动重连**：已绑定设备在路由器 DHCP 重新分配 IP 后由服务端按 MAC 自动刷新 IP 并重连；**新设备网页一键纳管**：未绑定的新音箱出现在 Web 控制台「发现未绑定音箱」列表，点击「连接并纳管」即完成 `CONNECT` 握手（音箱直接从握手包源地址学习服务端 IP，服务端按出站网卡自动推导媒体流地址，双端均无需手填 IP）。
+- **音箱端极简部署**：音箱 `/data` 下仅保留 1 个统一控制脚本 `/data/init.sh` 与 1 个 `/data/xiaoai/` 目录（4 个文件，总计约 420 KB），无常驻脚本进程。
 - **三模式语音引擎 + 双向文字劫持与放行**：
   - `native`（原厂小爱模式）：支持按音箱勾选开启**部分文字零漏音劫持**（前缀 `^` / 精确 `=` / 包含匹配 + 前缀剥离），命中关键词转交本地大模型或快路径，未命中 100% 走原厂小爱。
   - `llm`（全量文字劫持模式）：复用小爱免费云端 ASR，默认全量拦截原厂播报并交由本服务处理（共享触发前缀自动剥离），同时支持按音箱勾选开启**原厂白名单反向放行**（如闹钟、倒计时、蓝牙等指令直接放行回原厂小爱原生执行）。
@@ -118,7 +121,7 @@ flowchart LR
 ```bash
 cd hub
 cp config.example.yaml config.yaml
-# 按需编辑 config.yaml（填写 speakers IP、public_base_url、LLM / HA / 音乐等）
+# 按需编辑 config.yaml（speakers 与 public_base_url 均可留默认，支持在 Web 控制台自动扫描纳管与按网卡自动推导 IP）
 cargo build --release
 ./target/release/xiaoai-hub --config config.yaml
 ```
@@ -188,7 +191,7 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 
 若在 `hub/config.yaml` 中设置了 `server.admin_token`，除 `/health` 与 `/media/*` 外所有 `/api/*` 请求均需携带 `X-Admin-Token` 或 `Authorization: Bearer <token>`：
 
-- 设备与语音：`GET /api/speakers`、`POST /api/speakers/{id}/mode`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/tts`、`POST /api/speakers/{id}/volume`
+- 设备发现与语音：`GET /api/discovery`、`POST /api/discovery/scan`、`POST /api/discovery/adopt`、`POST /api/speakers/{id}/unbind`、`GET /api/speakers`、`POST /api/speakers/{id}/mode`、`POST /api/speakers/{id}/tts`、`POST /api/speakers/{id}/volume`
 - 文字劫持与放行：`GET|POST /api/hijack`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/hijack/test`、`GET|POST /api/bypass`、`POST /api/speakers/{id}/llm_bypass`、`POST /api/speakers/{id}/bypass/test`
 - 红外控制与学习：`POST /api/speakers/{id}/ir`、`POST /api/speakers/{id}/ir/learn`、`GET /api/speakers/{id}/ir/last`
 - 音乐与 MCP：`GET|POST /api/speakers/{id}/music`、`POST /api/music/rescan`、`GET /api/mcp/tools`、`POST /api/mcp/refresh`

@@ -522,6 +522,35 @@
           </div>
         </div>
 
+        <div id="discovery-card" class="card" style="display:none;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">发现未绑定音箱</h2>
+              <p class="card-desc">检测到局域网内已部署 C Bridge 的新音箱，点击「连接并纳管」即自动完成握手与 MAC 绑定（无需在音箱端配置 IP）</p>
+            </div>
+            <button class="btn sm" id="btn-scan-top" onclick="scanLanSpeakers()">重新扫描</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:140px;">机型 / 固件</th>
+                  <th style="width:220px;">MAC / 当前 IP</th>
+                  <th style="width:180px;">设备名称</th>
+                  <th style="width:130px;">房间（可选）</th>
+                  <th style="width:120px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="discovery-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="row-between" style="margin:0 2px 10px;">
+          <span class="muted">已绑定设备（按硬件 MAC 自动追踪 DHCP IP 并无感重连）</span>
+          <button class="btn sm" id="btn-scan-lan" onclick="scanLanSpeakers()">扫描局域网设备</button>
+        </div>
+
         <div id="speakers-grid" class="grid-2" style="margin-bottom:16px;"></div>
 
         <div id="ir-quick-card" class="card" style="display:none;">
@@ -986,13 +1015,16 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">音箱设备与网络</h2>
-              <p class="card-desc">管理接入的音箱列表与本服务局域网回调地址</p>
+              <p class="card-desc">已绑定音箱按 MAC 自动重连；新设备推荐在「设备与控制」点击「扫描局域网设备」一键连接纳管</p>
             </div>
-            <button class="btn sm" onclick="addSpeakerRow()">添加音箱</button>
+            <div class="row">
+              <button class="btn sm" onclick="scanLanSpeakers(true)">扫描局域网</button>
+              <button class="btn sm" onclick="addSpeakerRow()">手动添加</button>
+            </div>
           </div>
           <div class="card-body">
             <div class="grid-2" style="margin-bottom:14px;">
-              <div class="field"><label>局域网回调地址</label><input type="text" id="srv-public-url" oninput="markDirty()" /></div>
+              <div class="field"><label>本机媒体流地址（填 auto 自动按出站网卡推导 IP）</label><input type="text" id="srv-public-url" placeholder="auto" oninput="markDirty()" /></div>
               <div class="field">
                 <label>启动默认模式</label>
                 <select id="srv-default-mode" onchange="markDirty()">
@@ -1024,15 +1056,16 @@
               <table>
                 <thead>
                   <tr>
-                    <th style="width:90px;">ID</th>
-                    <th style="width:140px;">名称</th>
-                    <th style="width:90px;">房间</th>
-                    <th style="width:130px;">IP 地址</th>
-                    <th style="width:86px;">端口</th>
-                    <th style="width:120px;">独立模式</th>
-                    <th style="width:76px;">部分劫持</th>
-                    <th style="width:76px;">原厂放行</th>
-                    <th style="width:68px;">操作</th>
+                    <th style="width:84px;">ID</th>
+                    <th style="width:130px;">名称</th>
+                    <th style="width:80px;">房间</th>
+                    <th style="width:120px;">当前 IP</th>
+                    <th style="width:146px;">硬件 MAC</th>
+                    <th style="width:76px;">端口</th>
+                    <th style="width:110px;">独立模式</th>
+                    <th style="width:72px;">部分劫持</th>
+                    <th style="width:72px;">原厂放行</th>
+                    <th style="width:116px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="speakers-cfg-tbody"></tbody>
@@ -1268,6 +1301,7 @@
 <script>
 let stateCfg = null;
 let liveSpeakers = [];
+let discoveredSpeakers = [];
 let mcpTools = [];
 let lastEventId = 0;
 let eventBuffer = [];
@@ -1374,6 +1408,7 @@ async function reloadAll() {
     const [cfgRes, spRes] = await Promise.all([api('/api/config'), api('/api/speakers')]);
     stateCfg = cfgRes.config;
     liveSpeakers = spRes.speakers || [];
+    discoveredSpeakers = spRes.discovered || [];
     mcpTools = cfgRes.mcp_tools || [];
 
     document.getElementById('raw-yaml').value = cfgRes.yaml || '';
@@ -1387,6 +1422,7 @@ async function reloadAll() {
     document.getElementById('m-mcp').textContent = String(mcpTools.length);
 
     populateForms();
+    renderDiscoveryCard();
     renderDashboard();
     renderHijackTable();
     renderBypassTable();
@@ -1624,6 +1660,90 @@ function collectForms() {
   };
 }
 
+/* Discovery & One-Click Adoption */
+function renderDiscoveryCard() {
+  const card = document.getElementById('discovery-card');
+  const tbody = document.getElementById('discovery-tbody');
+  if (!discoveredSpeakers.length) {
+    card.style.display = 'none';
+    tbody.innerHTML = '';
+    return;
+  }
+  card.style.display = 'block';
+  tbody.innerHTML = discoveredSpeakers.map((d, idx) => {
+    const authHint = d.auth_required ? ' <span class="tag warn">需Token</span>' : '';
+    return `
+      <tr>
+        <td><span class="tag info">${esc(d.model || 'XIAOAI')}</span> <span class="mono muted">${esc(d.rom || '')}</span>${authHint}</td>
+        <td class="mono">${esc(d.mac || '-')}<div class="muted">${esc(d.ip)}:${d.ctrl_port || 19527}</div></td>
+        <td><input type="text" id="adopt-name-${idx}" value="${esc(d.name || '')}" /></td>
+        <td><input type="text" id="adopt-room-${idx}" placeholder="如：卧室" /></td>
+        <td><button class="btn sm primary" onclick="adoptDiscoveredSpeaker(${idx})">连接并纳管</button></td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function scanLanSpeakers(switchToDevices = false) {
+  const btn1 = document.getElementById('btn-scan-lan');
+  const btn2 = document.getElementById('btn-scan-top');
+  if (btn1) { btn1.disabled = true; btn1.textContent = '扫描中...'; }
+  if (btn2) { btn2.disabled = true; btn2.textContent = '扫描中...'; }
+  try {
+    const r = await api('/api/discovery/scan', { method: 'POST' });
+    discoveredSpeakers = r.discovered || [];
+    await reloadAll();
+    if (discoveredSpeakers.length > 0) {
+      if (switchToDevices) switchTab('devices');
+      toast(`发现 ${discoveredSpeakers.length} 台未绑定新音箱`);
+    } else {
+      toast('扫描完成：已绑定音箱状态已同步，暂无未绑定的新设备');
+    }
+  } catch (e) {
+    toast('扫描失败：' + e.message, true);
+  } finally {
+    if (btn1) { btn1.disabled = false; btn1.textContent = '扫描局域网设备'; }
+    if (btn2) { btn2.disabled = false; btn2.textContent = '重新扫描'; }
+  }
+}
+
+async function adoptDiscoveredSpeaker(idx) {
+  const d = discoveredSpeakers[idx];
+  if (!d) return;
+  const nameEl = document.getElementById('adopt-name-' + idx);
+  const roomEl = document.getElementById('adopt-room-' + idx);
+  const payload = {
+    key: d.key || '',
+    mac: d.mac || '',
+    ip: d.ip,
+    ctrl_port: d.ctrl_port || 19527,
+    model: d.model || '',
+    name: nameEl ? nameEl.value.trim() : d.name,
+    room: roomEl ? roomEl.value.trim() : ''
+  };
+  try {
+    const r = await api('/api/discovery/adopt', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    toast(`已连接并纳管 ${r.speaker.name} (${r.speaker.ip})`);
+    await reloadAll();
+  } catch (e) {
+    toast('连接失败：' + e.message, true);
+  }
+}
+
+async function unbindSpeaker(id) {
+  if (!confirm(`确认解绑音箱 ${id}？解绑后音箱将断开回调并恢复纯原厂模式。`)) return;
+  try {
+    await api(`/api/speakers/${encodeURIComponent(id)}/unbind`, { method: 'POST' });
+    toast(`已解绑音箱 ${id}`);
+    await reloadAll();
+  } catch (e) {
+    toast('解绑失败：' + e.message, true);
+  }
+}
+
 /* Dashboard */
 function renderDashboard() {
   const grid = document.getElementById('speakers-grid');
@@ -1632,7 +1752,7 @@ function renderDashboard() {
   testSel.innerHTML = '';
 
   if (!liveSpeakers.length) {
-    grid.innerHTML = '<div class="card"><div class="card-body muted">尚未添加音箱，请前往「系统与规则」添加设备 IP。</div></div>';
+    grid.innerHTML = '<div class="card"><div class="card-body muted">尚未绑定音箱，点击右上角「扫描局域网设备」即可自动发现新音箱并一键连接纳管。</div></div>';
   } else {
     grid.innerHTML = liveSpeakers.map(sp => {
       const opt = document.createElement('option');
@@ -1643,12 +1763,18 @@ function renderDashboard() {
       const m = sp.mode || '';
       const mus = sp.music || {};
       const nowPlaying = mus.current ? `${mus.current.title} - ${mus.current.artist}` : '空闲';
+      const hwMeta = [
+        sp.room || sp.id,
+        sp.ip || '待寻址',
+        sp.model ? (sp.rom ? `${sp.model} ${sp.rom}` : sp.model) : '',
+        sp.mac ? `MAC ${sp.mac}` : ''
+      ].filter(Boolean).join(' · ');
       return `
         <div class="sp-card">
           <div class="row-between">
             <div>
               <strong>${esc(sp.name)}</strong>
-              <span class="muted" style="margin-left:6px;">${esc(sp.room || sp.id)} / ${esc(sp.ip)}</span>
+              <div class="muted mono" style="margin-top:2px;">${esc(hwMeta)}</div>
             </div>
             <span class="tag ${sp.online ? 'ok' : 'err'}">
               <span class="dot ${sp.online ? 'ok' : 'err'}"></span>
@@ -2120,7 +2246,8 @@ function renderSpeakersCfg() {
       <td><input type="text" value="${esc(s.id)}" onchange="stateCfg.speakers[${i}].id=this.value;markDirty()" /></td>
       <td><input type="text" value="${esc(s.name)}" onchange="stateCfg.speakers[${i}].name=this.value;markDirty()" /></td>
       <td><input type="text" value="${esc(s.room||'')}" onchange="stateCfg.speakers[${i}].room=this.value;markDirty()" /></td>
-      <td><input type="text" value="${esc(s.ip)}" onchange="stateCfg.speakers[${i}].ip=this.value;markDirty()" /></td>
+      <td><input type="text" value="${esc(s.ip||'')}" placeholder="自动寻址" onchange="stateCfg.speakers[${i}].ip=this.value.trim();markDirty()" /></td>
+      <td><input type="text" class="mono" value="${esc(s.mac||'')}" placeholder="握手后自动记录" onchange="stateCfg.speakers[${i}].mac=this.value.trim().toLowerCase();markDirty()" /></td>
       <td><input type="number" value="${s.ctrl_port ?? 19527}" onchange="stateCfg.speakers[${i}].ctrl_port=parseInt(this.value,10)||19527;markDirty()" /></td>
       <td>
         <select onchange="stateCfg.speakers[${i}].mode=this.value;markDirty()">
@@ -2130,13 +2257,17 @@ function renderSpeakersCfg() {
       </td>
       <td><input type="checkbox" ${s.partial_hijack!==false?'checked':''} onchange="stateCfg.speakers[${i}].partial_hijack=this.checked;markDirty()" /></td>
       <td><input type="checkbox" ${s.llm_bypass!==false?'checked':''} onchange="stateCfg.speakers[${i}].llm_bypass=this.checked;markDirty()" /></td>
-      <td><button class="btn sm danger" onclick="stateCfg.speakers.splice(${i},1);markDirty();renderSpeakersCfg()">删除</button></td>
+      <td>
+        <div class="row">
+          <button class="btn sm danger" onclick="unbindSpeaker('${esc(s.id)}')">解绑</button>
+        </div>
+      </td>
     </tr>
-  `).join('') || '<tr><td colspan="9" class="muted">暂无音箱</td></tr>';
+  `).join('') || '<tr><td colspan="10" class="muted">暂无绑定音箱，可在「设备与控制」点击「扫描局域网设备」一键连接</td></tr>';
 }
 
 function addSpeakerRow() {
-  stateCfg.speakers.push({ id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '10.0.0.55', ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true });
+  stateCfg.speakers.push({ id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '', mac: '', model: 'OH2P', ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true });
   markDirty();
   renderSpeakersCfg();
 }
@@ -2364,6 +2495,7 @@ const kindLabel = {
   FAST_PATH: ['快路径', 'ok'],
   LLM_REPLY: ['模型回复', 'info'],
   MODE: ['模式切换', 'warn'],
+  DISCOVER: ['设备发现', 'info'],
   SYNC: ['自动恢复', 'ok'],
   CONFIG: ['配置更新', ''],
   ota: ['固件 OTA', 'info'],

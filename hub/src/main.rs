@@ -1,5 +1,6 @@
 mod asr;
 mod config;
+mod discovery;
 mod events;
 mod http_server;
 mod llm;
@@ -22,6 +23,7 @@ use tracing::{info, warn};
 
 use crate::asr::AudioPipeline;
 use crate::config::{spawn_config_watcher, AppConfig};
+use crate::discovery::{parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
 use crate::http_server::{
     build_router, spawn_speaker_watchdog, sync_runtime_with_config, sync_speakers_with_config,
@@ -30,7 +32,7 @@ use crate::http_server::{
 use crate::llm::LlmEngine;
 use crate::logging::init_logging;
 use crate::ota::OtaManager;
-use crate::protocol::{parse_bridge_packet, SpeakerClient};
+use crate::protocol::{parse_bridge_packet, BridgeEventTag, SpeakerClient};
 use crate::router::VoiceRouter;
 use crate::tools::ha::HaClient;
 use crate::tools::mcp::McpManager;
@@ -72,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
 
     let events = Arc::new(EventLog::new());
     let ota = Arc::new(OtaManager::new(http_client.clone(), &config_path));
+    let discovery = Arc::new(DiscoveryManager::new());
     let asr = Arc::new(AudioPipeline::new(http_client.clone()));
     let ha = Arc::new(HaClient::new(http_client.clone()));
     let weather = Arc::new(WeatherService::new(http_client.clone()));
@@ -122,22 +125,37 @@ async fn main() -> anyhow::Result<()> {
     .ok();
 
     sync_speakers_with_config(&initial_cfg, &speaker_client).await;
+    {
+        let disc = discovery.clone();
+        let cfg = shared_cfg.clone();
+        let cpath = config_path.clone();
+        let sup = suppress_reload_until_ms.clone();
+        let client = speaker_client.clone();
+        let evs = events.clone();
+        tokio::spawn(async move {
+            let _ = disc.scan_lan(&cfg, &cpath, &sup, &client, &evs).await;
+        });
+    }
     spawn_speaker_watchdog(
         shared_cfg.clone(),
+        config_path.clone(),
+        suppress_reload_until_ms.clone(),
         speaker_client.clone(),
+        discovery.clone(),
         events.clone(),
     );
 
     let http_bind = initial_cfg.server.http_bind.clone();
     let http_state = HttpState {
         config: shared_cfg.clone(),
-        config_path,
-        suppress_reload_until_ms,
+        config_path: config_path.clone(),
+        suppress_reload_until_ms: suppress_reload_until_ms.clone(),
         speaker_client: speaker_client.clone(),
         music: music.clone(),
         mcp,
-        events,
+        events: events.clone(),
         ota,
+        discovery: discovery.clone(),
     };
     let app = build_router(http_state);
     let tcp_listener = TcpListener::bind(&http_bind)
@@ -174,8 +192,25 @@ async fn main() -> anyhow::Result<()> {
             recv = udp_sock.recv_from(&mut buf) => {
                 let Ok((n, peer)) = recv else { continue };
                 let src_ip = peer.ip().to_string();
-                if let Some(ev) = parse_bridge_packet(&buf[..n], src_ip) {
-                    voice_router.handle_event(ev).await;
+                if let Some(ev) = parse_bridge_packet(&buf[..n], src_ip.clone()) {
+                    if ev.tag == BridgeEventTag::Announce {
+                        if let Some(dev) =
+                            parse_device_kv(&ev.payload_text(), &src_ip, SPEAKER_CTRL_PORT)
+                        {
+                            discovery
+                                .ingest_device(
+                                    dev,
+                                    &shared_cfg,
+                                    &config_path,
+                                    &suppress_reload_until_ms,
+                                    &speaker_client,
+                                    &events,
+                                )
+                                .await;
+                        }
+                    } else {
+                        voice_router.handle_event(ev).await;
+                    }
                 }
             }
         }

@@ -145,7 +145,15 @@ pub struct SpeakerConfig {
     pub name: String,
     #[serde(default)]
     pub room: String,
+    /// 当前 IP（支持自动发现更新；已绑定 mac 时可留空由扫描自动填充）
+    #[serde(default)]
     pub ip: String,
+    /// 音箱硬件 MAC 地址（握手后自动记录，用于 DHCP 变 IP 后自动重连）
+    #[serde(default)]
+    pub mac: String,
+    /// 音箱硬件型号（如 LX06 / OH2P，握手后自动记录）
+    #[serde(default)]
+    pub model: String,
     #[serde(default = "default_ctrl_port")]
     pub ctrl_port: u16,
     #[serde(default)]
@@ -837,6 +845,103 @@ impl AppConfig {
         }
         self.effective_bypass_rules()
     }
+
+    pub fn udp_listen_port(&self) -> u16 {
+        self.server
+            .udp_bind
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(19528)
+    }
+
+    pub fn http_listen_port(&self) -> u16 {
+        self.server
+            .http_bind
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(8080)
+    }
+
+    /// Returns the HTTP base URL reachable by `peer_ip` (auto-detects local outbound LAN IP when
+    /// `server.public_base_url` is empty, `"auto"`, `127.0.0.1`, `localhost`, or `0.0.0.0`).
+    pub fn effective_http_base_url(&self, peer_ip: Option<&str>) -> String {
+        let raw = self.server.public_base_url.trim().trim_end_matches('/');
+        let needs_auto = if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
+            true
+        } else if let Ok(u) = url::Url::parse(raw) {
+            matches!(
+                u.host_str(),
+                Some("127.0.0.1" | "localhost" | "0.0.0.0" | "::1")
+            )
+        } else {
+            true
+        };
+
+        if !needs_auto {
+            return raw.to_string();
+        }
+
+        let http_port = self.http_listen_port();
+        if let Some(ip) = detect_outbound_ipv4(peer_ip) {
+            return format!("http://{ip}:{http_port}");
+        }
+        if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
+            format!("http://127.0.0.1:{http_port}")
+        } else {
+            raw.to_string()
+        }
+    }
+}
+
+pub fn detect_outbound_ipv4(peer_ip: Option<&str>) -> Option< std::net::Ipv4Addr > {
+    let probes = [
+        peer_ip.unwrap_or(""),
+        "10.255.255.255",
+        "192.168.255.255",
+        "172.31.255.255",
+        "223.5.5.5",
+    ];
+    for p in probes {
+        let Ok(dst) = p.trim().parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if dst.is_loopback() || dst.is_unspecified() {
+            continue;
+        }
+        let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        if sock.connect((dst, 19527)).is_ok() {
+            if let Ok(std::net::SocketAddr::V4(local)) = sock.local_addr() {
+                let ip = *local.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_local_ipv4s() -> Vec<std::net::Ipv4Addr> {
+    let mut out = Vec::new();
+    for probe in [
+        "10.255.255.255",
+        "192.168.255.255",
+        "172.31.255.255",
+        "223.5.5.5",
+    ] {
+        if let Some(ip) = detect_outbound_ipv4(Some(probe)) {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
 }
 
 pub fn normalize_mode(raw: &str) -> Option<&'static str> {

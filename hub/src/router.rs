@@ -670,6 +670,8 @@ fn resolve_speaker(cfg: &AppConfig, source_ip: &str) -> SpeakerConfig {
             name: format!("音箱({source_ip})"),
             room: String::new(),
             ip: source_ip.to_string(),
+            mac: String::new(),
+            model: String::new(),
             ctrl_port: 19527,
             mode: String::new(),
             partial_hijack: true,

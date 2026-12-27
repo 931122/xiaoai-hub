@@ -1,8 +1,8 @@
 server:
   udp_bind: "0.0.0.0:19528"
   http_bind: "0.0.0.0:8080"
-  # 音箱拉取本服务内置音乐流时访问的局域网地址（Mac 或 NAS 的局域网 IP）
-  public_base_url: "http://10.0.0.8:8080"
+  # 可选：音箱拉取本机音乐流的地址；设为 "auto" 或留空时自动按出站网卡推导局域网 IP（反向代理场景可显式填写）
+  public_base_url: "auto"
   # 可选：与音箱端 /tmp/xiaoai_bridge_token 保持一致（留空表示不启用 token 校验）
   bridge_token: ""
   # 可选：Web 控制台与 /api/* 访问口令（留空表示局域网免密访问；/media/* 音频流始终放行）
@@ -18,19 +18,14 @@ logging:
   path: ""
   max_size_bytes: 2097152
 
-speakers:
-  - id: "lx06"
-    name: "小爱音箱Pro"
-    room: "客厅"
-    ip: "10.0.0.54"
-    ctrl_port: 19527
-    mode: ""
-    partial_hijack: true
-    llm_bypass: true
-  # - id: "oh2p"
-  #   name: "Xiaomi智能音箱Pro"
-  #   room: "卧室"
-  #   ip: "10.0.0.xx"
+# 已绑定的音箱列表（新设备无需手动填 IP：启动服务后在 Web 控制台点击「扫描局域网 -> 连接并纳管」即可按 MAC 自动绑定，DHCP 变 IP 后自动重连）
+speakers: []
+  # - id: "lx06"
+  #   name: "小爱音箱Pro"
+  #   room: "客厅"
+  #   ip: "10.0.0.54"
+  #   mac: "92:14:9d:37:0f:8d"
+  #   model: "LX06"
   #   ctrl_port: 19527
   #   mode: ""
   #   partial_hijack: true

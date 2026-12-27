@@ -16,7 +16,11 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
-use crate::config::{normalize_mode, now_millis, write_atomic_string, AppConfig, SharedConfig};
+use crate::config::{
+    detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig, SharedConfig,
+    SpeakerConfig,
+};
+use crate::discovery::{is_unknown_mac, parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
 use crate::ota::{render_speaker_ota_hook_script, OtaManager};
 use crate::protocol::SpeakerClient;
@@ -36,6 +40,7 @@ pub struct HttpState {
     pub mcp: Arc<McpManager>,
     pub events: Arc<EventLog>,
     pub ota: Arc<OtaManager>,
+    pub discovery: Arc<DiscoveryManager>,
 }
 
 pub fn build_router(state: HttpState) -> Router {
@@ -44,6 +49,10 @@ pub fn build_router(state: HttpState) -> Router {
         .route("/api/config/raw", axum::routing::put(api_put_config_raw))
         .route("/api/events", get(api_get_events))
         .route("/api/speakers", get(list_speakers))
+        .route("/api/discovery", get(api_discovery_list))
+        .route("/api/discovery/scan", post(api_discovery_scan))
+        .route("/api/discovery/adopt", post(api_discovery_adopt))
+        .route("/api/speakers/{id}/unbind", post(api_unbind_speaker))
         .route("/api/mcp/tools", get(list_mcp_tools))
         .route("/api/mcp/refresh", post(api_mcp_refresh))
         .route("/api/music/rescan", post(api_music_rescan))
@@ -160,21 +169,33 @@ pub async fn sync_single_speaker(
     sp: &crate::config::SpeakerConfig,
     client: &SpeakerClient,
 ) -> bool {
-    let nas_udp = if cfg.server.auto_register_nas {
-        derive_nas_udp_target(cfg)
-    } else {
-        None
-    };
+    if sp.ip.trim().is_empty() {
+        return false;
+    }
     let mut ok = true;
-    if let Some(target) = &nas_udp {
+    if cfg.server.auto_register_nas {
+        let udp_port = cfg.udp_listen_port();
         match client
-            .register_nas(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, target)
+            .connect_hub(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, udp_port)
             .await
         {
-            Ok(reply) => info!(speaker = %sp.id, ip = %sp.ip, target = %target, reply = %reply, "registered hub target with speaker"),
+            Ok(reply) if !reply.starts_with("ERR") => {
+                info!(speaker = %sp.id, ip = %sp.ip, udp_port, reply = %reply, "completed CONNECT handshake with speaker");
+            }
+            Ok(_legacy_err) => {
+                if let Some(target) = derive_nas_udp_target(cfg, Some(&sp.ip)) {
+                    if let Err(err) = client
+                        .register_nas(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, &target)
+                        .await
+                    {
+                        ok = false;
+                        warn!(speaker = %sp.id, ip = %sp.ip, "legacy NAS register skipped: {err:#}");
+                    }
+                }
+            }
             Err(err) => {
                 ok = false;
-                warn!(speaker = %sp.id, ip = %sp.ip, "auto-register skipped: {err:#}");
+                warn!(speaker = %sp.id, ip = %sp.ip, "CONNECT handshake skipped: {err:#}");
             }
         }
     }
@@ -221,11 +242,14 @@ pub async fn sync_speakers_with_config(cfg: &AppConfig, client: &SpeakerClient) 
     }
 }
 
-/// Periodic self-healing watchdog: detects speaker reboots or lost tmpfs state (`nas=unset`,
-/// mismatched `hijack=` count, or offline->online transitions) and automatically resyncs.
+/// Periodic self-healing watchdog: detects speaker reboots, lost tmpfs state (`nas=unset`),
+/// mismatched rule counts, or DHCP IP drift (triggering LAN MAC scan to auto-rebind).
 pub fn spawn_speaker_watchdog(
     shared_cfg: SharedConfig,
+    config_path: PathBuf,
+    suppress_reload_until_ms: Arc<AtomicU64>,
     client: SpeakerClient,
+    discovery: Arc<DiscoveryManager>,
     events: Arc<EventLog>,
 ) {
     tokio::spawn(async move {
@@ -237,13 +261,18 @@ pub fn spawn_speaker_watchdog(
         loop {
             ticker.tick().await;
             let cfg = shared_cfg.read().await.clone();
-            let expected_nas = if cfg.server.auto_register_nas {
-                derive_nas_udp_target(&cfg)
-            } else {
-                None
-            };
+            let mut need_lan_scan = false;
 
             for sp in &cfg.speakers {
+                if sp.ip.trim().is_empty() {
+                    need_lan_scan = true;
+                    continue;
+                }
+                let expected_nas = if cfg.server.auto_register_nas {
+                    derive_nas_udp_target(&cfg, Some(&sp.ip))
+                } else {
+                    None
+                };
                 let status = client
                     .send_cmd_with_timeout(
                         &sp.ip,
@@ -257,12 +286,28 @@ pub fn spawn_speaker_watchdog(
                 match status {
                     Ok(st) => {
                         let parsed = parse_status_fields(&st);
+                        backfill_speaker_identity(
+                            &shared_cfg,
+                            &config_path,
+                            &suppress_reload_until_ms,
+                            &sp.id,
+                            parsed.mac.as_deref(),
+                            parsed.model.as_deref(),
+                        )
+                        .await;
+
                         let was_online = last_online.insert(sp.id.clone(), true).unwrap_or(true);
                         let expected_hijack = cfg.hijack_rules_for_speaker(sp).len();
                         let expected_bypass = cfg.bypass_rules_for_speaker(sp).len();
-                        let nas_mismatch = expected_nas
-                            .as_deref()
-                            .is_some_and(|exp| parsed.nas.as_deref().is_some_and(|cur| cur != exp));
+                        let nas_mismatch = if cfg.server.auto_register_nas {
+                            match parsed.nas.as_deref() {
+                                Some("unset" | "") => true,
+                                Some(cur) => expected_nas.as_deref().is_some_and(|exp| cur != exp),
+                                None => false,
+                            }
+                        } else {
+                            false
+                        };
                         let hijack_mismatch = parsed
                             .hijack_count
                             .is_some_and(|cur| cur != expected_hijack);
@@ -294,7 +339,7 @@ pub fn spawn_speaker_watchdog(
                                         &sp.id,
                                         "SYNC",
                                         format!(
-                                            "检测到音箱重启或状态漂移，已自动恢复回调（劫持 {expected_hijack} 条 / 放行 {expected_bypass} 条）"
+                                            "检测到音箱重启或状态漂移，已自动握手恢复（劫持 {expected_hijack} 条 / 放行 {expected_bypass} 条）"
                                         ),
                                     )
                                     .await;
@@ -302,23 +347,80 @@ pub fn spawn_speaker_watchdog(
                         }
                     }
                     Err(_) => {
+                        need_lan_scan = true;
                         let prev = last_online.insert(sp.id.clone(), false);
                         if prev == Some(true) {
-                            warn!(speaker = %sp.id, ip = %sp.ip, "speaker went offline");
-                            events.push(&sp.id, "ERROR", "音箱暂时离线，等待自动恢复").await;
+                            warn!(speaker = %sp.id, ip = %sp.ip, "speaker unreachable; triggering LAN MAC scan");
+                            events
+                                .push(&sp.id, "ERROR", "音箱暂时离线，正在按 MAC 扫描局域网自动寻址")
+                                .await;
                         }
                     }
                 }
+            }
+
+            if need_lan_scan {
+                let _ = discovery
+                    .scan_lan(
+                        &shared_cfg,
+                        &config_path,
+                        &suppress_reload_until_ms,
+                        &client,
+                        &events,
+                    )
+                    .await;
             }
         }
     });
 }
 
-fn derive_nas_udp_target(cfg: &AppConfig) -> Option<String> {
-    let parsed = url::Url::parse(&cfg.server.public_base_url).ok()?;
-    let host = parsed.host_str()?;
-    let port = cfg.server.udp_bind.rsplit(':').next()?.parse::<u16>().ok()?;
-    Some(format!("{host}:{port}"))
+async fn backfill_speaker_identity(
+    shared_cfg: &SharedConfig,
+    config_path: &PathBuf,
+    suppress_reload_until_ms: &Arc<AtomicU64>,
+    speaker_id: &str,
+    mac_opt: Option<&str>,
+    model_opt: Option<&str>,
+) {
+    let mac = mac_opt.unwrap_or("").trim();
+    let model = model_opt.unwrap_or("").trim();
+    if is_unknown_mac(mac) && (model.is_empty() || model == "UNKNOWN") {
+        return;
+    }
+    let mut cfg = shared_cfg.write().await;
+    let Some(sp) = cfg.speakers.iter_mut().find(|s| s.id == speaker_id) else {
+        return;
+    };
+    let mut changed = false;
+    if sp.mac.trim().is_empty() && !is_unknown_mac(mac) {
+        sp.mac = mac.to_ascii_lowercase();
+        changed = true;
+    }
+    if sp.model.trim().is_empty() && !model.is_empty() && model != "UNKNOWN" {
+        sp.model = model.to_ascii_uppercase();
+        changed = true;
+    }
+    if changed {
+        let snap = cfg.clone();
+        suppress_reload_until_ms.store(now_millis() + 2000, Ordering::Relaxed);
+        let _ = snap.save_atomic(config_path);
+    }
+}
+
+fn derive_nas_udp_target(cfg: &AppConfig, peer_ip: Option<&str>) -> Option<String> {
+    let port = cfg.udp_listen_port();
+    // CONNECT handshake binds the speaker to this host's real outbound UDP source IP.
+    if let Some(ip) = detect_outbound_ipv4(peer_ip) {
+        return Some(format!("{ip}:{port}"));
+    }
+    if let Ok(parsed) = url::Url::parse(&cfg.server.public_base_url) {
+        if let Some(host) = parsed.host_str() {
+            if !matches!(host, "127.0.0.1" | "localhost" | "0.0.0.0" | "::1" | "auto") {
+                return Some(format!("{host}:{port}"));
+            }
+        }
+    }
+    None
 }
 
 async fn serve_ui() -> Html<&'static str> {
@@ -960,30 +1062,66 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
     let mut results = Vec::new();
     for s in &cfg.speakers {
-        let raw = state
-            .speaker_client
-            .send_cmd(&s.ip, s.ctrl_port, &cfg.server.bridge_token, "STATUS")
-            .await;
-        let (online, status, mode, hijack_count, bypass_count, nas) = match raw {
-            Ok(st) => {
-                let parsed = parse_status_fields(&st);
-                (
-                    true,
-                    st,
-                    parsed.mode,
-                    parsed.hijack_count,
-                    parsed.bypass_count,
-                    parsed.nas,
-                )
-            }
-            Err(e) => (false, format!("offline: {e}"), None, None, None, None),
+        let raw = if s.ip.trim().is_empty() {
+            Err(anyhow::anyhow!("waiting for LAN MAC discovery"))
+        } else {
+            state
+                .speaker_client
+                .send_cmd(&s.ip, s.ctrl_port, &cfg.server.bridge_token, "STATUS")
+                .await
         };
+        let (online, status, mode, hijack_count, bypass_count, nas, live_mac, live_model, live_rom) =
+            match raw {
+                Ok(st) => {
+                    let parsed = parse_status_fields(&st);
+                    backfill_speaker_identity(
+                        &state.config,
+                        &state.config_path,
+                        &state.suppress_reload_until_ms,
+                        &s.id,
+                        parsed.mac.as_deref(),
+                        parsed.model.as_deref(),
+                    )
+                    .await;
+                    (
+                        true,
+                        st,
+                        parsed.mode,
+                        parsed.hijack_count,
+                        parsed.bypass_count,
+                        parsed.nas,
+                        parsed.mac,
+                        parsed.model,
+                        parsed.rom,
+                    )
+                }
+                Err(e) => (
+                    false,
+                    format!("offline: {e}"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            };
         let music = state.music.status(&s.id).await;
+        let mac = live_mac
+            .filter(|m| !is_unknown_mac(m))
+            .unwrap_or_else(|| s.mac.clone());
+        let model = live_model
+            .filter(|m| !m.is_empty() && m != "UNKNOWN")
+            .unwrap_or_else(|| s.model.clone());
         results.push(json!({
             "id": s.id,
             "name": s.name,
             "room": s.room,
             "ip": s.ip,
+            "mac": mac,
+            "model": model,
+            "rom": live_rom.unwrap_or_default(),
             "ctrl_port": s.ctrl_port,
             "online": online,
             "mode": mode,
@@ -996,7 +1134,295 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             "music": music,
         }));
     }
-    Json(json!({ "ok": true, "speakers": results }))
+    let discovered = state.discovery.list_unadopted(&cfg).await;
+    Json(json!({ "ok": true, "speakers": results, "discovered": discovered }))
+}
+
+async fn api_discovery_list(State(state): State<HttpState>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let list = state.discovery.list_unadopted(&cfg).await;
+    Json(json!({ "ok": true, "discovered": list }))
+}
+
+async fn api_discovery_scan(State(state): State<HttpState>) -> impl IntoResponse {
+    match state
+        .discovery
+        .scan_lan(
+            &state.config,
+            &state.config_path,
+            &state.suppress_reload_until_ms,
+            &state.speaker_client,
+            &state.events,
+        )
+        .await
+    {
+        Ok(list) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "discovered": list })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct AdoptSpeakerReq {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    mac: String,
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    ctrl_port: u16,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    room: String,
+    #[serde(default)]
+    model: String,
+}
+
+async fn api_discovery_adopt(
+    State(state): State<HttpState>,
+    Json(req): Json<AdoptSpeakerReq>,
+) -> impl IntoResponse {
+    let lookup_key = if !req.key.trim().is_empty() {
+        req.key.trim()
+    } else if !req.mac.trim().is_empty() {
+        req.mac.trim()
+    } else {
+        req.ip.trim()
+    };
+    let found = state.discovery.find_unadopted(lookup_key).await;
+
+    let ip = if !req.ip.trim().is_empty() {
+        req.ip.trim().to_string()
+    } else if let Some(f) = &found {
+        f.ip.clone()
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少待连接音箱的 IP 地址，请重新扫描" })),
+        );
+    };
+    let ctrl_port = if req.ctrl_port > 0 {
+        req.ctrl_port
+    } else {
+        found
+            .as_ref()
+            .map(|f| f.ctrl_port)
+            .unwrap_or(SPEAKER_CTRL_PORT)
+    };
+
+    let (token, udp_port) = {
+        let cfg = state.config.read().await;
+        (cfg.server.bridge_token.clone(), cfg.udp_listen_port())
+    };
+
+    // Perform explicit CONNECT handshake first to verify reachability & bridge_token auth.
+    let handshake_reply = match state
+        .speaker_client
+        .connect_hub(&ip, ctrl_port, &token, udp_port)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": format!("连接音箱失败: {e}") })),
+            );
+        }
+    };
+    if handshake_reply.starts_with("ERR unauthorized") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "音箱拒绝连接：bridge_token 口令不匹配" })),
+        );
+    }
+    let hs_dev = parse_device_kv(&handshake_reply, &ip, ctrl_port);
+
+    let mac = hs_dev
+        .as_ref()
+        .map(|d| d.mac.clone())
+        .filter(|m| !is_unknown_mac(m))
+        .or_else(|| {
+            if !is_unknown_mac(&req.mac) {
+                Some(req.mac.trim().to_ascii_lowercase())
+            } else {
+                found.as_ref().map(|f| f.mac.clone()).filter(|m| !is_unknown_mac(m))
+            }
+        })
+        .unwrap_or_default();
+
+    let model = hs_dev
+        .as_ref()
+        .map(|d| d.model.clone())
+        .filter(|m| !m.is_empty() && m != "UNKNOWN")
+        .or_else(|| {
+            if !req.model.trim().is_empty() {
+                Some(req.model.trim().to_ascii_uppercase())
+            } else {
+                found.as_ref().map(|f| f.model.clone())
+            }
+        })
+        .unwrap_or_else(|| "XIAOAI".to_string());
+
+    let name = if !req.name.trim().is_empty() {
+        req.name.trim().to_string()
+    } else if let Some(f) = &found {
+        f.name.clone()
+    } else if let Some(h) = &hs_dev {
+        h.name.clone()
+    } else {
+        format!("小爱音箱({ip})")
+    };
+
+    let (new_cfg, adopted_sp) = {
+        let mut cfg = state.config.write().await;
+        // If already bound by MAC or IP, update in place instead of duplicating.
+        if let Some(existing) = cfg.speakers.iter_mut().find(|s| {
+            (!mac.is_empty() && s.mac.eq_ignore_ascii_case(&mac)) || (!s.ip.is_empty() && s.ip == ip)
+        }) {
+            existing.ip = ip.clone();
+            if !mac.is_empty() {
+                existing.mac = mac.clone();
+            }
+            if !model.is_empty() {
+                existing.model = model.clone();
+            }
+            if !req.name.trim().is_empty() {
+                existing.name = name.clone();
+            }
+            if !req.room.trim().is_empty() {
+                existing.room = req.room.trim().to_string();
+            }
+            existing.ctrl_port = ctrl_port;
+            let sp_clone = existing.clone();
+            (cfg.clone(), sp_clone)
+        } else {
+            let base_id = if !req.id.trim().is_empty() {
+                sanitize_speaker_id(req.id.trim())
+            } else if model != "UNKNOWN" && !model.is_empty() {
+                model.to_ascii_lowercase()
+            } else {
+                "speaker".to_string()
+            };
+            let mut unique_id = base_id.clone();
+            let mut suffix = 2usize;
+            while cfg.speakers.iter().any(|s| s.id == unique_id) {
+                unique_id = format!("{base_id}_{suffix}");
+                suffix += 1;
+            }
+            let sp = SpeakerConfig {
+                id: unique_id,
+                name,
+                room: req.room.trim().to_string(),
+                ip: ip.clone(),
+                mac: mac.clone(),
+                model,
+                ctrl_port,
+                mode: String::new(),
+                partial_hijack: true,
+                llm_bypass: true,
+            };
+            cfg.speakers.push(sp.clone());
+            (cfg.clone(), sp)
+        }
+    };
+
+    state
+        .suppress_reload_until_ms
+        .store(now_millis() + 2000, Ordering::Relaxed);
+    if let Err(err) = new_cfg.save_atomic(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        );
+    }
+
+    if !mac.is_empty() {
+        state.discovery.remove_unadopted(&mac).await;
+    }
+    state.discovery.remove_unadopted(&ip).await;
+    sync_single_speaker(&new_cfg, &adopted_sp, &state.speaker_client).await;
+
+    state
+        .events
+        .push(
+            &adopted_sp.id,
+            "CONFIG",
+            format!(
+                "已连接并纳管音箱 {} ({}, MAC {})",
+                adopted_sp.name, adopted_sp.ip, adopted_sp.mac
+            ),
+        )
+        .await;
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "speaker": adopted_sp })),
+    )
+}
+
+async fn api_unbind_speaker(
+    State(state): State<HttpState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let (new_cfg, removed) = {
+        let mut cfg = state.config.write().await;
+        let Some(pos) = cfg.speakers.iter().position(|s| s.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "speaker not found" })),
+            );
+        };
+        let sp = cfg.speakers.remove(pos);
+        (cfg.clone(), sp)
+    };
+    state
+        .suppress_reload_until_ms
+        .store(now_millis() + 2000, Ordering::Relaxed);
+    if let Err(err) = new_cfg.save_atomic(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        );
+    }
+    if !removed.ip.trim().is_empty() {
+        let _ = state
+            .speaker_client
+            .disconnect_hub(&removed.ip, removed.ctrl_port, &new_cfg.server.bridge_token)
+            .await;
+    }
+    state
+        .events
+        .push(&removed.id, "CONFIG", format!("已解绑音箱 {}", removed.name))
+        .await;
+    (StatusCode::OK, Json(json!({ "ok": true, "id": removed.id })))
+}
+
+fn sanitize_speaker_id(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = s.trim_matches('_');
+    if trimmed.is_empty() {
+        "speaker".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1004,6 +1430,9 @@ struct ParsedStatus {
     mode: Option<String>,
     hijack_count: Option<usize>,
     bypass_count: Option<usize>,
+    mac: Option<String>,
+    model: Option<String>,
+    rom: Option<String>,
     nas: Option<String>,
 }
 
@@ -1016,6 +1445,12 @@ fn parse_status_fields(status: &str) -> ParsedStatus {
             out.hijack_count = v.parse().ok();
         } else if let Some(v) = part.strip_prefix("bypass=") {
             out.bypass_count = v.parse().ok();
+        } else if let Some(v) = part.strip_prefix("mac=") {
+            out.mac = Some(v.to_ascii_lowercase());
+        } else if let Some(v) = part.strip_prefix("model=") {
+            out.model = Some(v.to_ascii_uppercase());
+        } else if let Some(v) = part.strip_prefix("rom=") {
+            out.rom = Some(v.to_string());
         } else if let Some(v) = part.strip_prefix("nas=") {
             out.nas = Some(v.to_string());
         }
@@ -1469,10 +1904,11 @@ struct OtaUploadQuery {
 async fn api_ota_status(State(state): State<HttpState>) -> Json<serde_json::Value> {
     let cfg = state.config.read().await.clone();
     let st = state.ota.status(&cfg.ota).await;
+    let peer_hint = cfg.speakers.first().map(|s| s.ip.as_str());
     Json(json!({
         "ok": true,
         "ota": st,
-        "public_base_url": cfg.server.public_base_url,
+        "public_base_url": cfg.effective_http_base_url(peer_hint),
         "admin_token_enabled": !cfg.server.admin_token.trim().is_empty()
     }))
 }
@@ -1664,8 +2100,9 @@ async fn api_ota_repack(
 
 async fn api_ota_hook_script(State(state): State<HttpState>) -> Response {
     let cfg = state.config.read().await.clone();
-    let script =
-        render_speaker_ota_hook_script(&cfg.server.public_base_url, &cfg.server.admin_token);
+    let peer_hint = cfg.speakers.first().map(|s| s.ip.as_str());
+    let base_url = cfg.effective_http_base_url(peer_hint);
+    let script = render_speaker_ota_hook_script(&base_url, &cfg.server.admin_token);
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
