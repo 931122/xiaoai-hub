@@ -366,7 +366,7 @@ impl AudioPipeline {
         }
 
         let wav = pcm16_to_wav(pcm, INPUT_SAMPLE_RATE, 1);
-        let url = format!("{}/audio/transcriptions", cfg.base_url.trim_end_matches('/'));
+        let url = format!("{}/audio/transcriptions", normalize_asr_http_base(&cfg.base_url));
         let max_attempts = cfg.retries.min(3) + 1;
         let mut last_err = None;
 
@@ -465,17 +465,20 @@ async fn connect_realtime_ws(cfg: &AsrConfig) -> anyhow::Result<RealtimeHandle> 
         Value::Null
     };
 
+    let mut transcription_cfg = json!({ "model": cfg.model });
+    if !cfg.language.trim().is_empty() {
+        transcription_cfg["language"] = json!(cfg.language.trim());
+    }
+    if !cfg.prompt.trim().is_empty() {
+        transcription_cfg["prompt"] = json!(cfg.prompt.trim());
+    }
+
     let init_evt = json!({
-        "type": "session.update",
+        "type": "transcription_session.update",
         "session": {
-            "type": "transcription",
-            "audio": {
-                "input": {
-                    "format": "pcm16",
-                    "turn_detection": turn_detection,
-                    "transcription": { "model": cfg.model }
-                }
-            }
+            "input_audio_format": "pcm16",
+            "input_audio_transcription": transcription_cfg,
+            "turn_detection": turn_detection
         }
     });
     ws.send(Message::Text(init_evt.to_string().into())).await?;
@@ -560,7 +563,22 @@ async fn connect_realtime_ws(cfg: &AsrConfig) -> anyhow::Result<RealtimeHandle> 
     })
 }
 
-fn realtime_ws_url(base_url: &str, model: &str) -> anyhow::Result<String> {
+fn normalize_asr_http_base(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let stripped = trimmed
+        .strip_suffix("/audio/transcriptions")
+        .or_else(|| trimmed.strip_suffix("/models"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if let Ok(parsed) = Url::parse(stripped) {
+        if parsed.path().is_empty() || parsed.path() == "/" {
+            return format!("{stripped}/v1");
+        }
+    }
+    stripped.to_string()
+}
+
+fn realtime_ws_url(base_url: &str, _model: &str) -> anyhow::Result<String> {
     let mut url = Url::parse(base_url.trim_end_matches('/'))?;
     let scheme = match url.scheme() {
         "http" | "ws" => "ws",
@@ -579,7 +597,9 @@ fn realtime_ws_url(base_url: &str, model: &str) -> anyhow::Result<String> {
         format!("{path}/v1/realtime")
     };
     url.set_path(&rt_path);
-    url.query_pairs_mut().clear().append_pair("model", model);
+    url.query_pairs_mut()
+        .clear()
+        .append_pair("intent", "transcription");
     Ok(url.to_string())
 }
 
@@ -673,8 +693,158 @@ mod tests {
         let pcm = vec![0u8; 3200];
         let wav = pcm16_to_wav(&pcm, 16_000, 1);
         assert_eq!(wav.len(), 44 + 3200);
-        let ws = realtime_ws_url("https://api.openai.com/v1", "gpt-realtime-whisper").unwrap();
-        assert_eq!(ws, "wss://api.openai.com/v1/realtime?model=gpt-realtime-whisper");
+        let ws = realtime_ws_url("https://api.openai.com/v1", "gpt-4o-mini-transcribe").unwrap();
+        assert_eq!(ws, "wss://api.openai.com/v1/realtime?intent=transcription");
+        assert_eq!(
+            normalize_asr_http_base("https://api.openai.com"),
+            "https://api.openai.com/v1"
+        );
+        assert_eq!(
+            normalize_asr_http_base("https://api.openai.com/v1/audio/transcriptions"),
+            "https://api.openai.com/v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn mock_http_whisper_transcription_works() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use tokio::net::TcpListener;
+
+        let app = Router::new().route(
+            "/v1/audio/transcriptions",
+            post(|headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                assert_eq!(
+                    headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer test-asr-key")
+                );
+                let body_str = String::from_utf8_lossy(&body);
+                assert!(body_str.contains("whisper-1"));
+                assert!(body_str.contains("RIFF"));
+                Json(json!({ "text": "  打开厨房灯  " }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let pipe = AudioPipeline::new(Client::new());
+        let cfg = AsrConfig {
+            enabled: true,
+            provider: AsrProvider::OpenAi,
+            base_url: format!("http://{addr}"),
+            api_key: "test-asr-key".to_string(),
+            model: "whisper-1".to_string(),
+            language: "zh".to_string(),
+            ..AsrConfig::default()
+        };
+        let pcm = vec![0u8; 3200];
+        let text = pipe.transcribe(&cfg, &pcm).await.unwrap();
+        assert_eq!(text, "打开厨房灯");
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn mock_realtime_ws_transcription_works() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_hdr_async;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_hdr_async(stream, |req: &Request, resp: Response| {
+                assert_eq!(req.uri().path(), "/v1/realtime");
+                assert_eq!(req.uri().query(), Some("intent=transcription"));
+                assert_eq!(
+                    req.headers()
+                        .get("openai-beta")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("realtime=v1")
+                );
+                Ok(resp)
+            })
+            .await
+            .unwrap();
+
+            let mut saw_session_update = false;
+            let mut saw_append = false;
+            while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                match v.get("type").and_then(Value::as_str) {
+                    Some("transcription_session.update") => {
+                        assert_eq!(
+                            v.pointer("/session/input_audio_format")
+                                .and_then(Value::as_str),
+                            Some("pcm16")
+                        );
+                        assert_eq!(
+                            v.pointer("/session/input_audio_transcription/model")
+                                .and_then(Value::as_str),
+                            Some("gpt-4o-mini-transcribe")
+                        );
+                        saw_session_update = true;
+                    }
+                    Some("input_audio_buffer.append") => {
+                        saw_append = true;
+                    }
+                    Some("input_audio_buffer.commit") => {
+                        assert!(saw_session_update && saw_append);
+                        let done = json!({
+                            "type": "conversation.item.input_audio_transcription.completed",
+                            "transcript": "明天杭州天气怎么样"
+                        });
+                        ws.send(Message::Text(done.to_string().into())).await.unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let pipe = AudioPipeline::new(Client::new());
+        let mut cfg = AsrConfig {
+            enabled: true,
+            provider: AsrProvider::OpenaiRealtime,
+            base_url: format!("http://{addr}"),
+            api_key: "test-rt-key".to_string(),
+            model: "gpt-4o-mini-transcribe".to_string(),
+            vad_rms_threshold: 300.0,
+            vad_silence_ms: 120,
+            min_speech_ms: 120,
+            ..AsrConfig::default()
+        };
+        cfg.server_vad.enabled = false;
+        pipe.on_prepare("10.0.0.54", "d-rt", &cfg).await;
+        let loud: Vec<u8> = std::iter::repeat(1500i16.to_le_bytes())
+            .take(960)
+            .flatten()
+            .collect();
+        let quiet = vec![0u8; 1920];
+        assert!(matches!(
+            pipe.on_audio_chunk("10.0.0.54", "d-rt", &loud, &cfg).await,
+            AudioPushOutcome::SpeechStarted
+        ));
+        assert!(matches!(
+            pipe.on_audio_chunk("10.0.0.54", "d-rt", &loud, &cfg).await,
+            AudioPushOutcome::Continue
+        ));
+        assert!(matches!(
+            pipe.on_audio_chunk("10.0.0.54", "d-rt", &quiet, &cfg).await,
+            AudioPushOutcome::Continue
+        ));
+        match pipe.on_audio_chunk("10.0.0.54", "d-rt", &quiet, &cfg).await {
+            AudioPushOutcome::RealtimeTranscript { text, .. } => {
+                assert_eq!(text, "明天杭州天气怎么样");
+            }
+            _ => panic!("expected RealtimeTranscript"),
+        }
+        let _ = srv.await;
     }
 
     #[tokio::test]

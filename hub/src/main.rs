@@ -97,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
         speaker_client.clone(),
         music.clone(),
         asr,
-        llm,
+        llm.clone(),
         events.clone(),
     ));
 
@@ -153,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
         speaker_client: speaker_client.clone(),
         music: music.clone(),
         mcp,
+        llm,
         events: events.clone(),
         ota,
         discovery: discovery.clone(),

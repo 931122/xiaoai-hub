@@ -727,33 +727,43 @@
               <h2 class="card-title">大模型对话</h2>
               <p class="card-desc">处理文字劫持、原厂部分劫持与纯音频识别后的自然语言问答与工具调用</p>
             </div>
-            <label class="check"><input type="checkbox" id="llm-enabled" onchange="markDirty()" /> 启用</label>
+            <div class="row">
+              <button type="button" class="btn sm" id="btn-llm-test" onclick="testLlmConnection()">测试连接</button>
+              <label class="check"><input type="checkbox" id="llm-enabled" onchange="markDirty()" /> 启用</label>
+            </div>
           </div>
           <div class="card-body">
             <div class="grid-2">
               <div class="field">
                 <label>协议</label>
-                <select id="llm-protocol" onchange="markDirty()">
+                <select id="llm-protocol" onchange="onLlmProtocolChange()">
                   <option value="openai">OpenAI 兼容（OpenAI / DeepSeek / 通义 / Ollama）</option>
                   <option value="anthropic">Anthropic Claude</option>
                 </select>
               </div>
               <div class="field">
-                <label>模型名称</label>
-                <input type="text" id="llm-model" oninput="markDirty()" placeholder="gpt-4o-mini / deepseek-chat" />
-              </div>
-              <div class="field">
                 <label>Base URL</label>
-                <input type="text" id="llm-base-url" oninput="markDirty()" />
+                <input type="text" id="llm-base-url" placeholder="https://api.openai.com/v1" oninput="markDirty()" onblur="scheduleAutoFetchModels('llm')" />
               </div>
               <div class="field">
                 <label>API Key</label>
-                <div class="row">
-                  <input type="password" id="llm-api-key" class="grow" oninput="markDirty()" />
-                  <button class="btn sm" onclick="toggleSecret('llm-api-key')">显示</button>
+                <div class="row" style="flex-wrap:nowrap;">
+                  <input type="password" id="llm-api-key" class="grow" placeholder="填入 API Key 后自动获取模型" oninput="markDirty()" onblur="scheduleAutoFetchModels('llm')" />
+                  <button type="button" class="btn sm" onclick="toggleSecret('llm-api-key')">显示</button>
                 </div>
               </div>
+              <div class="field">
+                <label>模型名称</label>
+                <div class="row" style="flex-wrap:nowrap;">
+                  <input type="text" id="llm-model" class="grow" oninput="markDirty()" placeholder="自动获取或手动输入模型名" />
+                  <select id="llm-model-select" class="grow" style="display:none;" onchange="onModelSelectChange('llm')"></select>
+                  <button type="button" class="btn sm" id="btn-llm-model-mode" style="display:none;" onclick="toggleModelInputMode('llm')">选列表</button>
+                  <button type="button" class="btn sm" id="btn-llm-fetch" onclick="fetchProviderModels('llm', false)">获取</button>
+                </div>
+                <div id="llm-model-hint" class="muted" style="font-size:11.5px;min-height:16px;"></div>
+              </div>
             </div>
+            <div id="llm-test-result" style="display:none;margin-bottom:12px;"></div>
             <div class="field">
               <label>系统提示词（System Prompt）</label>
               <textarea id="llm-prompt" rows="4" oninput="markDirty()"></textarea>
@@ -968,14 +978,26 @@
                   <option value="openai_realtime">openai_realtime（WebSocket 流式）</option>
                 </select>
               </div>
-              <div class="field"><label>模型</label><input type="text" id="asr-model" oninput="markDirty()" /></div>
-              <div class="field"><label>Base URL</label><input type="text" id="asr-base-url" oninput="markDirty()" /></div>
+              <div class="field">
+                <label>Base URL</label>
+                <input type="text" id="asr-base-url" placeholder="https://api.openai.com/v1" oninput="markDirty()" onblur="scheduleAutoFetchModels('asr')" />
+              </div>
               <div class="field">
                 <label>API Key</label>
-                <div class="row">
-                  <input type="password" id="asr-api-key" class="grow" oninput="markDirty()" />
-                  <button class="btn sm" onclick="toggleSecret('asr-api-key')">显示</button>
+                <div class="row" style="flex-wrap:nowrap;">
+                  <input type="password" id="asr-api-key" class="grow" placeholder="填入 API Key 后自动获取模型" oninput="markDirty()" onblur="scheduleAutoFetchModels('asr')" />
+                  <button type="button" class="btn sm" onclick="toggleSecret('asr-api-key')">显示</button>
                 </div>
+              </div>
+              <div class="field">
+                <label>模型</label>
+                <div class="row" style="flex-wrap:nowrap;">
+                  <input type="text" id="asr-model" class="grow" oninput="markDirty()" placeholder="自动获取或手动输入模型名" />
+                  <select id="asr-model-select" class="grow" style="display:none;" onchange="onModelSelectChange('asr')"></select>
+                  <button type="button" class="btn sm" id="btn-asr-model-mode" style="display:none;" onclick="toggleModelInputMode('asr')">选列表</button>
+                  <button type="button" class="btn sm" id="btn-asr-fetch" onclick="fetchProviderModels('asr', false)">获取</button>
+                </div>
+                <div id="asr-model-hint" class="muted" style="font-size:11.5px;min-height:16px;"></div>
               </div>
             </div>
             <details class="adv">
@@ -1531,6 +1553,8 @@ function populateForms() {
   if (!document.getElementById('ir-new-sp').value) {
     document.getElementById('ir-new-sp').value = spDef;
   }
+  syncModelControlAfterLoad('llm');
+  syncModelControlAfterLoad('asr');
 }
 
 function collectForms() {
@@ -2694,6 +2718,259 @@ async function deleteOtaBuild(buildId) {
     await loadOtaStatus();
   } catch (e) {
     toast('删除失败：' + e.message, true);
+  }
+}
+
+/* Model Auto-Fetch, Dropdown Selector & Connection Test */
+const modelState = {
+  llm: { models: [], customMode: false, lastAutoSig: '', timer: null },
+  asr: { models: [], customMode: false, lastAutoSig: '', timer: null }
+};
+
+function isPlaceholderApiKey(key) {
+  const k = (key || '').trim();
+  if (!k) return true;
+  const lower = k.toLowerCase();
+  return lower === 'sk-your-api-key' || lower === 'sk-your-asr-key' || lower === 'your-api-key' || lower.includes('your-key') || lower.includes('replace-me');
+}
+
+function isLocalEndpointUrl(url) {
+  const u = (url || '').trim().toLowerCase();
+  return /^https?:\/\/(127\.0\.0\.1|localhost|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u);
+}
+
+function getProviderCreds(kind) {
+  if (kind === 'llm') {
+    return {
+      protocol: document.getElementById('llm-protocol').value || 'openai',
+      baseUrl: document.getElementById('llm-base-url').value.trim(),
+      apiKey: document.getElementById('llm-api-key').value.trim()
+    };
+  }
+  return {
+    protocol: 'openai',
+    baseUrl: document.getElementById('asr-base-url').value.trim(),
+    apiKey: document.getElementById('asr-api-key').value.trim()
+  };
+}
+
+function credsSignature(creds) {
+  return `${creds.protocol}|${creds.baseUrl}|${creds.apiKey}`;
+}
+
+function onLlmProtocolChange() {
+  const proto = document.getElementById('llm-protocol').value;
+  const urlEl = document.getElementById('llm-base-url');
+  const curUrl = urlEl.value.trim();
+  if (proto === 'anthropic' && (!curUrl || curUrl === 'https://api.openai.com/v1')) {
+    urlEl.value = 'https://api.anthropic.com/v1';
+  } else if (proto === 'openai' && (!curUrl || curUrl === 'https://api.anthropic.com/v1')) {
+    urlEl.value = 'https://api.openai.com/v1';
+  }
+  modelState.llm.models = [];
+  modelState.llm.customMode = false;
+  modelState.llm.lastAutoSig = '';
+  renderModelControl('llm');
+  document.getElementById('llm-model-hint').textContent = '';
+  markDirty();
+  scheduleAutoFetchModels('llm');
+}
+
+function syncModelControlAfterLoad(kind) {
+  const st = modelState[kind];
+  const creds = getProviderCreds(kind);
+  const sig = credsSignature(creds);
+  if (st.models.length > 0 && st.lastAutoSig === sig) {
+    renderModelControl(kind);
+    return;
+  }
+  st.models = [];
+  st.customMode = false;
+  renderModelControl(kind);
+  document.getElementById(`${kind}-model-hint`).textContent = '';
+  if (canAutoFetch(creds) && st.lastAutoSig !== sig) {
+    scheduleAutoFetchModels(kind);
+  }
+}
+
+function canAutoFetch(creds) {
+  if (!/^https?:\/\/[^/\s]+/i.test(creds.baseUrl)) return false;
+  return !isPlaceholderApiKey(creds.apiKey) || isLocalEndpointUrl(creds.baseUrl);
+}
+
+function scheduleAutoFetchModels(kind) {
+  const st = modelState[kind];
+  clearTimeout(st.timer);
+  const creds = getProviderCreds(kind);
+  if (!canAutoFetch(creds)) return;
+  const sig = credsSignature(creds);
+  if (st.lastAutoSig === sig && st.models.length > 0) return;
+  st.timer = setTimeout(() => {
+    fetchProviderModels(kind, true);
+  }, 260);
+}
+
+async function fetchProviderModels(kind, silent = false) {
+  const st = modelState[kind];
+  const creds = getProviderCreds(kind);
+  const btn = document.getElementById(`btn-${kind}-fetch`);
+  const hint = document.getElementById(`${kind}-model-hint`);
+
+  if (!creds.baseUrl) {
+    if (!silent) toast('请先填写 Base URL', true);
+    return;
+  }
+
+  const sig = credsSignature(creds);
+  st.lastAutoSig = sig;
+  btn.disabled = true;
+  btn.textContent = '获取中...';
+  hint.style.color = '';
+  hint.textContent = silent ? '正在自动获取模型列表...' : '正在从服务端获取模型列表...';
+
+  try {
+    const endpoint = kind === 'llm' ? '/api/llm/models' : '/api/asr/models';
+    const payload = kind === 'llm'
+      ? { protocol: creds.protocol, base_url: creds.baseUrl, api_key: creds.apiKey }
+      : { base_url: creds.baseUrl, api_key: creds.apiKey };
+    const r = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
+    const models = r.models || [];
+    st.models = models;
+
+    const inputEl = document.getElementById(`${kind}-model`);
+    const curVal = inputEl.value.trim();
+    const defaultPlaceholders = kind === 'llm' ? ['gpt-4o-mini', ''] : ['whisper-1', ''];
+
+    if (models.length === 1) {
+      st.customMode = true;
+      if (curVal !== models[0].id) {
+        inputEl.value = models[0].id;
+        markDirty();
+      }
+      renderModelControl(kind);
+      hint.textContent = `已获取 1 个可用模型：${models[0].id}`;
+      toast(silent ? `已自动获取模型：${models[0].id}` : `获取成功：${models[0].id}`);
+    } else if (models.length > 1) {
+      st.customMode = false;
+      const hasCurrent = curVal && models.some(m => m.id === curVal);
+      if (!hasCurrent && defaultPlaceholders.includes(curVal)) {
+        inputEl.value = models[0].id;
+        markDirty();
+      }
+      renderModelControl(kind);
+      hint.textContent = `已获取 ${models.length} 个模型，可下拉选取或切换手动输入`;
+      toast(silent ? `已自动获取 ${models.length} 个模型` : `已获取 ${models.length} 个模型`);
+    } else {
+      st.customMode = false;
+      renderModelControl(kind);
+      hint.textContent = '接口未返回模型列表，请手动输入模型名称';
+      if (!silent) toast('未返回模型列表，请手动输入', true);
+    }
+  } catch (e) {
+    if (silent) {
+      hint.textContent = '自动获取未成功，可点击「获取」重试或直接手动输入';
+    } else {
+      hint.style.color = 'var(--err)';
+      hint.textContent = e.message;
+      toast('获取模型失败：' + e.message, true);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '获取';
+  }
+}
+
+function renderModelControl(kind) {
+  const st = modelState[kind];
+  const inputEl = document.getElementById(`${kind}-model`);
+  const selectEl = document.getElementById(`${kind}-model-select`);
+  const modeBtn = document.getElementById(`btn-${kind}-model-mode`);
+  const curVal = inputEl.value.trim();
+
+  if (st.models.length > 1 && !st.customMode) {
+    const opts = [];
+    const hasCurrent = curVal && st.models.some(m => m.id === curVal);
+    if (curVal && !hasCurrent) {
+      opts.push(`<option value="${esc(curVal)}">${esc(curVal)}（当前配置）</option>`);
+    }
+    for (const m of st.models) {
+      const label = m.label ? `${m.id} — ${m.label}` : m.id;
+      opts.push(`<option value="${esc(m.id)}">${esc(label)}</option>`);
+    }
+    opts.push('<option value="__custom__">手动输入其他模型...</option>');
+    selectEl.innerHTML = opts.join('');
+    selectEl.value = curVal || st.models[0].id;
+    inputEl.value = selectEl.value;
+    inputEl.style.display = 'none';
+    selectEl.style.display = '';
+    modeBtn.style.display = 'none';
+  } else {
+    inputEl.style.display = '';
+    selectEl.style.display = 'none';
+    modeBtn.style.display = st.models.length > 1 ? '' : 'none';
+  }
+}
+
+function onModelSelectChange(kind) {
+  const st = modelState[kind];
+  const inputEl = document.getElementById(`${kind}-model`);
+  const selectEl = document.getElementById(`${kind}-model-select`);
+  if (selectEl.value === '__custom__') {
+    st.customMode = true;
+    renderModelControl(kind);
+    inputEl.focus();
+    return;
+  }
+  inputEl.value = selectEl.value;
+  markDirty();
+}
+
+function toggleModelInputMode(kind) {
+  const st = modelState[kind];
+  if (st.models.length <= 1) return;
+  st.customMode = !st.customMode;
+  renderModelControl(kind);
+}
+
+async function testLlmConnection() {
+  const btn = document.getElementById('btn-llm-test');
+  const box = document.getElementById('llm-test-result');
+  const protocol = document.getElementById('llm-protocol').value;
+  const base_url = document.getElementById('llm-base-url').value.trim();
+  const api_key = document.getElementById('llm-api-key').value;
+  const model = document.getElementById('llm-model').value.trim();
+  if (!base_url) return toast('请先填写 Base URL', true);
+  if (!model) return toast('请先获取或填写模型名称', true);
+
+  btn.disabled = true;
+  btn.textContent = '测试中...';
+  box.style.display = 'block';
+  box.innerHTML = '<span class="tag info">正在请求模型验证连通性...</span>';
+  try {
+    const r = await api('/api/llm/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        protocol,
+        base_url,
+        api_key,
+        model,
+        temperature: parseFloat(document.getElementById('llm-temp').value) || 0.5,
+        max_tokens: parseInt(document.getElementById('llm-max-tokens').value, 10) || 512,
+        timeout_secs: parseInt(document.getElementById('llm-timeout').value, 10) || 30,
+        thinking: {
+          mode: document.getElementById('llm-thinking-mode').value,
+          budget_tokens: parseInt(document.getElementById('llm-thinking-budget').value, 10) || 1024
+        }
+      })
+    });
+    box.innerHTML = `<span class="tag ok">连接正常 · ${r.latency_ms}ms</span> <span class="muted">模型 ${esc(r.model)} 回复：${esc(r.reply || '(空回复)')}</span>`;
+    toast(`大模型连接正常（${r.latency_ms}ms）`);
+  } catch (e) {
+    box.innerHTML = `<span class="tag err">连接失败</span> <span class="muted">${esc(e.message)}</span>`;
+    toast('大模型连接测试失败', true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '测试连接';
   }
 }
 

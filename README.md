@@ -193,6 +193,7 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 - 设备发现与语音：`GET /api/discovery`、`POST /api/discovery/scan`、`POST /api/discovery/adopt`、`POST /api/speakers/{id}/unbind`、`GET /api/speakers`、`POST /api/speakers/{id}/mode`、`POST /api/speakers/{id}/tts`、`POST /api/speakers/{id}/volume`
 - 文字劫持与放行：`GET|POST /api/hijack`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/hijack/test`、`GET|POST /api/bypass`、`POST /api/speakers/{id}/llm_bypass`、`POST /api/speakers/{id}/bypass/test`
 - 红外控制与学习：`POST /api/speakers/{id}/ir`、`POST /api/speakers/{id}/ir/learn`、`GET /api/speakers/{id}/ir/last`
+- 大模型与语音识别：`POST /api/llm/models`、`POST /api/llm/test`、`POST /api/asr/models`
 - 音乐与 MCP：`GET|POST /api/speakers/{id}/music`、`POST /api/music/rescan`、`GET /api/mcp/tools`、`POST /api/mcp/refresh`
 - 固件与 OTA：`POST /api/speakers/{id}/ota_hook`、`GET /api/ota/status`、`GET /api/ota/check?model=LX06`、`POST /api/ota/build`、`POST /api/ota/upload`、`POST /api/ota/repack`、`GET /api/ota/hook-script`、`GET /api/ota/builds/{id}/{file}`
 

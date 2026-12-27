@@ -17,11 +17,12 @@ use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::config::{
-    detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig, SharedConfig,
-    SpeakerConfig,
+    detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig, LlmProtocol,
+    SharedConfig, SpeakerConfig, ThinkingConfig,
 };
 use crate::discovery::{is_unknown_mac, parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
+use crate::llm::{sort_models_for_asr, LlmEngine};
 use crate::ota::{render_speaker_ota_hook_script, OtaManager};
 use crate::protocol::SpeakerClient;
 use crate::tools::ir::send_ir_command;
@@ -38,6 +39,7 @@ pub struct HttpState {
     pub speaker_client: SpeakerClient,
     pub music: Arc<MusicManager>,
     pub mcp: Arc<McpManager>,
+    pub llm: Arc<LlmEngine>,
     pub events: Arc<EventLog>,
     pub ota: Arc<OtaManager>,
     pub discovery: Arc<DiscoveryManager>,
@@ -53,6 +55,9 @@ pub fn build_router(state: HttpState) -> Router {
         .route("/api/discovery/scan", post(api_discovery_scan))
         .route("/api/discovery/adopt", post(api_discovery_adopt))
         .route("/api/speakers/{id}/unbind", post(api_unbind_speaker))
+        .route("/api/llm/models", post(api_llm_models))
+        .route("/api/llm/test", post(api_llm_test))
+        .route("/api/asr/models", post(api_asr_models))
         .route("/api/mcp/tools", get(list_mcp_tools))
         .route("/api/mcp/refresh", post(api_mcp_refresh))
         .route("/api/music/rescan", post(api_music_rescan))
@@ -2041,6 +2046,152 @@ struct OtaUploadQuery {
     filename: String,
     #[serde(default)]
     ssh_password: String,
+}
+
+#[derive(Deserialize)]
+struct FetchLlmModelsReq {
+    protocol: Option<LlmProtocol>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+async fn api_llm_models(
+    State(state): State<HttpState>,
+    Json(req): Json<FetchLlmModelsReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let protocol = req.protocol.unwrap_or(cfg.llm.protocol);
+    let base_url = req
+        .base_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cfg.llm.base_url);
+    let api_key = req.api_key.unwrap_or(cfg.llm.api_key);
+    let timeout = req.timeout_secs.unwrap_or(cfg.llm.timeout_secs.min(20).max(5));
+
+    match state
+        .llm
+        .fetch_models(protocol, &base_url, &api_key, timeout)
+        .await
+    {
+        Ok(models) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "count": models.len(),
+                "models": models,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct TestLlmReq {
+    protocol: Option<LlmProtocol>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    model: Option<String>,
+    temperature: Option<f32>,
+    max_tokens: Option<u32>,
+    timeout_secs: Option<u64>,
+    thinking: Option<ThinkingConfig>,
+    prompt: Option<String>,
+}
+
+async fn api_llm_test(
+    State(state): State<HttpState>,
+    Json(req): Json<TestLlmReq>,
+) -> impl IntoResponse {
+    let mut cfg = state.config.read().await.clone();
+    if let Some(p) = req.protocol {
+        cfg.llm.protocol = p;
+    }
+    if let Some(u) = req.base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cfg.llm.base_url = u;
+    }
+    if let Some(k) = req.api_key {
+        cfg.llm.api_key = k;
+    }
+    if let Some(m) = req.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cfg.llm.model = m;
+    }
+    if let Some(t) = req.temperature {
+        cfg.llm.temperature = t;
+    }
+    if let Some(mt) = req.max_tokens {
+        cfg.llm.max_tokens = mt;
+    }
+    if let Some(to) = req.timeout_secs {
+        cfg.llm.timeout_secs = to;
+    }
+    if let Some(th) = req.thinking {
+        cfg.llm.thinking = th;
+    }
+
+    match state.llm.test_connection(&cfg, req.prompt.as_deref()).await {
+        Ok(res) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "model": res.model,
+                "protocol": res.protocol,
+                "reply": res.reply,
+                "latency_ms": res.latency_ms,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct FetchAsrModelsReq {
+    base_url: Option<String>,
+    api_key: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+async fn api_asr_models(
+    State(state): State<HttpState>,
+    Json(req): Json<FetchAsrModelsReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let base_url = req
+        .base_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cfg.asr.base_url);
+    let api_key = req.api_key.unwrap_or(cfg.asr.api_key);
+    let timeout = req.timeout_secs.unwrap_or(cfg.asr.timeout_secs.min(20).max(5));
+
+    match state
+        .llm
+        .fetch_models(LlmProtocol::Openai, &base_url, &api_key, timeout)
+        .await
+    {
+        Ok(models) => {
+            let sorted = sort_models_for_asr(models);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "count": sorted.len(),
+                    "models": sorted,
+                })),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
 }
 
 async fn api_ota_status(State(state): State<HttpState>) -> Json<serde_json::Value> {
