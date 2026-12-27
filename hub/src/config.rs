@@ -33,6 +33,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub llm: LlmConfig,
     #[serde(default)]
+    pub llm_profiles: Vec<LlmProfileConfig>,
+    #[serde(default)]
     pub agent: AgentToolsConfig,
     #[serde(default)]
     pub home_assistant: HomeAssistantConfig,
@@ -139,6 +141,18 @@ impl Default for LoggingConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RulePolicy {
+    /// 跟随全局规则（默认）
+    #[default]
+    Inherit,
+    /// 在全局规则基础上追加本机专属规则
+    Append,
+    /// 仅使用本机专属规则（不继承全局规则）
+    Override,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SpeakerConfig {
     pub id: String,
@@ -164,6 +178,43 @@ pub struct SpeakerConfig {
     /// 全量文字模式下是否启用原厂白名单反向放行
     #[serde(default = "default_true")]
     pub llm_bypass: bool,
+    /// 绑定的大模型预设 ID（留空表示使用全局默认 llm 配置）
+    #[serde(default)]
+    pub llm_profile: String,
+    /// 本机原厂部分劫持规则策略：inherit | append | override
+    #[serde(default)]
+    pub hijack_policy: RulePolicy,
+    /// 本机专属原厂部分劫持规则（当 hijack_policy 为 append 或 override 时生效）
+    #[serde(default)]
+    pub hijack_rules: Vec<String>,
+    /// 本机全量文字模式原厂放行规则策略：inherit | append | override
+    #[serde(default)]
+    pub bypass_policy: RulePolicy,
+    /// 本机专属原厂放行规则（当 bypass_policy 为 append 或 override 时生效）
+    #[serde(default)]
+    pub bypass_rules: Vec<String>,
+}
+
+impl Default for SpeakerConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            room: String::new(),
+            ip: String::new(),
+            mac: String::new(),
+            model: String::new(),
+            ctrl_port: default_ctrl_port(),
+            mode: String::new(),
+            partial_hijack: true,
+            llm_bypass: true,
+            llm_profile: String::new(),
+            hijack_policy: RulePolicy::Inherit,
+            hijack_rules: Vec::new(),
+            bypass_policy: RulePolicy::Inherit,
+            bypass_rules: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -374,7 +425,7 @@ impl Default for AsrConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LlmProtocol {
     Openai,
@@ -463,6 +514,38 @@ impl Default for LlmConfig {
             system_prompt: default_system_prompt(),
         }
     }
+}
+
+/// 命名大模型预设（可供不同音箱按需绑定；base_url / api_key / model / system_prompt 留空时自动继承全局 llm）
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LlmProfileConfig {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<LlmProtocol>,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_temp")]
+    pub temperature: f32,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default = "default_llm_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_history_turns")]
+    pub max_history_turns: usize,
+    #[serde(default = "default_session_idle")]
+    pub session_idle_secs: u64,
+    #[serde(default)]
+    pub thinking: ThinkingConfig,
+    #[serde(default)]
+    pub system_prompt: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -789,28 +872,107 @@ impl AppConfig {
         out
     }
 
-    /// Computes the deduplicated rule list to push to speaker C bridges for `native` mode hijacking.
+    pub fn find_llm_profile(&self, id: &str) -> Option<&LlmProfileConfig> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.llm_profiles.iter().find(|p| p.id.trim() == trimmed)
+    }
+
+    /// Resolves an `LlmProfileConfig` against the global default `self.llm`.
+    /// Empty `base_url` inherits global `base_url` (and `api_key` if also empty).
+    /// A different non-empty `base_url` with an empty `api_key` does NOT inherit global `api_key`,
+    /// preventing accidental credential leakage to third-party or local no-auth endpoints.
+    pub fn resolve_llm_profile(&self, profile: &LlmProfileConfig) -> LlmConfig {
+        let profile_url = profile.base_url.trim();
+        let global_url = self.llm.base_url.trim();
+        let inherited_base = profile_url.is_empty();
+        let same_base = !inherited_base
+            && !global_url.is_empty()
+            && profile_url.trim_end_matches('/') == global_url.trim_end_matches('/');
+
+        let base_url = if inherited_base {
+            self.llm.base_url.clone()
+        } else {
+            profile_url.to_string()
+        };
+
+        let api_key = if !profile.api_key.trim().is_empty() {
+            profile.api_key.clone()
+        } else if inherited_base || same_base {
+            self.llm.api_key.clone()
+        } else {
+            String::new()
+        };
+
+        let protocol = profile.protocol.unwrap_or(self.llm.protocol);
+        let model = if profile.model.trim().is_empty() {
+            self.llm.model.clone()
+        } else {
+            profile.model.trim().to_string()
+        };
+        let system_prompt = if profile.system_prompt.trim().is_empty() {
+            self.llm.system_prompt.clone()
+        } else {
+            profile.system_prompt.clone()
+        };
+
+        LlmConfig {
+            enabled: profile.enabled,
+            protocol,
+            base_url,
+            api_key,
+            model,
+            temperature: profile.temperature,
+            max_tokens: profile.max_tokens,
+            timeout_secs: profile.timeout_secs,
+            max_history_turns: profile.max_history_turns,
+            session_idle_secs: profile.session_idle_secs,
+            thinking: profile.thinking.clone(),
+            system_prompt,
+        }
+    }
+
+    /// Returns `(bound_profile_id, bound_profile_display_name, effective_llm_config)` for a speaker.
+    pub fn llm_config_for_speaker(
+        &self,
+        sp: &SpeakerConfig,
+    ) -> (Option<String>, Option<String>, LlmConfig) {
+        let pid = sp.llm_profile.trim();
+        if !pid.is_empty() {
+            if let Some(p) = self.find_llm_profile(pid) {
+                let display = if p.name.trim().is_empty() {
+                    p.id.clone()
+                } else {
+                    p.name.trim().to_string()
+                };
+                return (
+                    Some(p.id.clone()),
+                    Some(display),
+                    self.resolve_llm_profile(p),
+                );
+            }
+            warn!(
+                speaker = %sp.id,
+                profile = %pid,
+                "speaker references missing llm_profile; falling back to global llm"
+            );
+        }
+        (None, None, self.llm.clone())
+    }
+
+    /// Computes the deduplicated global rule list for `native` mode hijacking.
     pub fn effective_hijack_rules(&self) -> Vec<String> {
         if !self.native_hijack.enabled {
             return Vec::new();
         }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        let mut push_clean = |raw: &str| {
-            let clean = raw.replace(['\t', '\r', '\n'], "").trim().to_string();
-            if !clean.is_empty() && clean != "^" && clean != "=" && seen.insert(clean.clone()) {
-                out.push(clean);
-            }
-        };
-
-        for r in &self.native_hijack.rules {
-            push_clean(r);
-        }
+        append_clean_rules(&mut out, &mut seen, &self.native_hijack.rules);
         if self.native_hijack.include_fast_paths {
             for fp in &self.fast_paths {
-                for kw in &fp.keywords {
-                    push_clean(kw);
-                }
+                append_clean_rules(&mut out, &mut seen, &fp.keywords);
             }
         }
         out
@@ -820,22 +982,31 @@ impl AppConfig {
         if !sp.partial_hijack {
             return Vec::new();
         }
-        self.effective_hijack_rules()
+        match sp.hijack_policy {
+            RulePolicy::Inherit => self.effective_hijack_rules(),
+            RulePolicy::Append => {
+                let mut out = self.effective_hijack_rules();
+                let mut seen: HashSet<String> = out.iter().cloned().collect();
+                append_clean_rules(&mut out, &mut seen, &sp.hijack_rules);
+                out
+            }
+            RulePolicy::Override => {
+                let mut out = Vec::new();
+                let mut seen = HashSet::new();
+                append_clean_rules(&mut out, &mut seen, &sp.hijack_rules);
+                out
+            }
+        }
     }
 
-    /// Computes the deduplicated rule list to push to speaker C bridges for `llm` mode reverse bypass.
+    /// Computes the deduplicated global rule list for `llm` mode reverse bypass.
     pub fn effective_bypass_rules(&self) -> Vec<String> {
         if !self.llm_bypass.enabled {
             return Vec::new();
         }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for raw in &self.llm_bypass.rules {
-            let clean = raw.replace(['\t', '\r', '\n'], "").trim().to_string();
-            if !clean.is_empty() && clean != "^" && clean != "=" && seen.insert(clean.clone()) {
-                out.push(clean);
-            }
-        }
+        append_clean_rules(&mut out, &mut seen, &self.llm_bypass.rules);
         out
     }
 
@@ -843,7 +1014,21 @@ impl AppConfig {
         if !sp.llm_bypass {
             return Vec::new();
         }
-        self.effective_bypass_rules()
+        match sp.bypass_policy {
+            RulePolicy::Inherit => self.effective_bypass_rules(),
+            RulePolicy::Append => {
+                let mut out = self.effective_bypass_rules();
+                let mut seen: HashSet<String> = out.iter().cloned().collect();
+                append_clean_rules(&mut out, &mut seen, &sp.bypass_rules);
+                out
+            }
+            RulePolicy::Override => {
+                let mut out = Vec::new();
+                let mut seen = HashSet::new();
+                append_clean_rules(&mut out, &mut seen, &sp.bypass_rules);
+                out
+            }
+        }
     }
 
     pub fn udp_listen_port(&self) -> u16 {
@@ -1071,4 +1256,171 @@ fn default_max_audio_secs() -> u64 { 15 }
 fn default_server_vad_threshold() -> f32 { 0.5 }
 fn default_system_prompt() -> String {
     "你是运行在家庭局域网里的中文语音助手，回复会直接通过小爱音箱朗读。请简短自然，不要输出 Markdown。控制家居优先用工具查询再执行；当用户说再见、不用了、先这样时，必须调用 end_conversation 工具并用简短告别回复。".to_string()
+}
+
+fn append_clean_rules(out: &mut Vec<String>, seen: &mut HashSet<String>, rules: &[String]) {
+    for raw in rules {
+        let clean = raw.replace(['\t', '\r', '\n'], "").trim().to_string();
+        if !clean.is_empty() && clean != "^" && clean != "=" && seen.insert(clean.clone()) {
+            out.push(clean);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config() -> AppConfig {
+        serde_yaml::from_str("server:\n  udp_bind: '0.0.0.0:19528'\n").unwrap()
+    }
+
+    #[test]
+    fn speaker_rule_policies_inherit_append_override() {
+        let mut cfg = sample_config();
+        cfg.native_hijack.enabled = true;
+        cfg.native_hijack.rules = vec!["^帮我问".into(), "厨房灯".into()];
+        cfg.llm_bypass.enabled = true;
+        cfg.llm_bypass.rules = vec!["闹钟".into(), "倒计时".into()];
+
+        let sp_inherit = SpeakerConfig {
+            id: "s1".into(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.hijack_rules_for_speaker(&sp_inherit), vec!["^帮我问", "厨房灯"]);
+        assert_eq!(cfg.bypass_rules_for_speaker(&sp_inherit), vec!["闹钟", "倒计时"]);
+
+        let sp_append = SpeakerConfig {
+            id: "s2".into(),
+            hijack_policy: RulePolicy::Append,
+            hijack_rules: vec!["厨房灯".into(), "^卧室问".into()],
+            bypass_policy: RulePolicy::Append,
+            bypass_rules: vec!["闹钟".into(), "蓝牙".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.hijack_rules_for_speaker(&sp_append),
+            vec!["^帮我问", "厨房灯", "^卧室问"]
+        );
+        assert_eq!(
+            cfg.bypass_rules_for_speaker(&sp_append),
+            vec!["闹钟", "倒计时", "蓝牙"]
+        );
+
+        let sp_override = SpeakerConfig {
+            id: "s3".into(),
+            hijack_policy: RulePolicy::Override,
+            hijack_rules: vec!["^讲故事".into()],
+            bypass_policy: RulePolicy::Override,
+            bypass_rules: vec!["音量".into()],
+            ..Default::default()
+        };
+        assert_eq!(cfg.hijack_rules_for_speaker(&sp_override), vec!["^讲故事"]);
+        assert_eq!(cfg.bypass_rules_for_speaker(&sp_override), vec!["音量"]);
+
+        let sp_disabled = SpeakerConfig {
+            id: "s4".into(),
+            partial_hijack: false,
+            llm_bypass: false,
+            hijack_policy: RulePolicy::Override,
+            hijack_rules: vec!["^讲故事".into()],
+            bypass_policy: RulePolicy::Override,
+            bypass_rules: vec!["音量".into()],
+            ..Default::default()
+        };
+        assert!(cfg.hijack_rules_for_speaker(&sp_disabled).is_empty());
+        assert!(cfg.bypass_rules_for_speaker(&sp_disabled).is_empty());
+    }
+
+    #[test]
+    fn llm_profile_resolution_and_credential_isolation() {
+        let mut cfg = sample_config();
+        cfg.llm.enabled = true;
+        cfg.llm.protocol = LlmProtocol::Anthropic;
+        cfg.llm.base_url = "https://api.anthropic.com/v1".into();
+        cfg.llm.api_key = "sk-global-secret".into();
+        cfg.llm.model = "claude-sonnet-4".into();
+        cfg.llm.system_prompt = "全局提示词".into();
+
+        cfg.llm_profiles = vec![
+            // Same API (inherited base_url/api_key/protocol), custom model & prompt
+            LlmProfileConfig {
+                id: "kids".into(),
+                name: "儿童房".into(),
+                enabled: true,
+                protocol: None,
+                base_url: String::new(),
+                api_key: String::new(),
+                model: "claude-haiku-4".into(),
+                temperature: 0.7,
+                max_tokens: 400,
+                timeout_secs: 25,
+                max_history_turns: 6,
+                session_idle_secs: 120,
+                thinking: ThinkingConfig::default(),
+                system_prompt: "用温柔讲故事的口吻回答".into(),
+            },
+            // Different local Ollama endpoint with empty api_key (must NOT leak global key!)
+            LlmProfileConfig {
+                id: "local_ollama".into(),
+                name: "本地模型".into(),
+                enabled: true,
+                protocol: Some(LlmProtocol::Openai),
+                base_url: "http://10.0.0.5:11434/v1".into(),
+                api_key: String::new(),
+                model: "qwen2.5:7b".into(),
+                temperature: 0.5,
+                max_tokens: 512,
+                timeout_secs: 30,
+                max_history_turns: 8,
+                session_idle_secs: 180,
+                thinking: ThinkingConfig::default(),
+                system_prompt: String::new(),
+            },
+        ];
+
+        let sp_default = SpeakerConfig {
+            id: "lx06".into(),
+            ..Default::default()
+        };
+        let (pid, pname, eff) = cfg.llm_config_for_speaker(&sp_default);
+        assert!(pid.is_none() && pname.is_none());
+        assert_eq!(eff.model, "claude-sonnet-4");
+
+        let sp_kids = SpeakerConfig {
+            id: "oh2p".into(),
+            llm_profile: "kids".into(),
+            ..Default::default()
+        };
+        let (pid, pname, eff) = cfg.llm_config_for_speaker(&sp_kids);
+        assert_eq!(pid.as_deref(), Some("kids"));
+        assert_eq!(pname.as_deref(), Some("儿童房"));
+        assert_eq!(eff.protocol, LlmProtocol::Anthropic);
+        assert_eq!(eff.base_url, "https://api.anthropic.com/v1");
+        assert_eq!(eff.api_key, "sk-global-secret");
+        assert_eq!(eff.model, "claude-haiku-4");
+        assert_eq!(eff.system_prompt, "用温柔讲故事的口吻回答");
+
+        let sp_local = SpeakerConfig {
+            id: "study".into(),
+            llm_profile: "local_ollama".into(),
+            ..Default::default()
+        };
+        let (_, _, eff) = cfg.llm_config_for_speaker(&sp_local);
+        assert_eq!(eff.protocol, LlmProtocol::Openai);
+        assert_eq!(eff.base_url, "http://10.0.0.5:11434/v1");
+        assert!(eff.api_key.is_empty(), "must not leak global key to another host");
+        assert_eq!(eff.model, "qwen2.5:7b");
+        assert_eq!(eff.system_prompt, "全局提示词");
+
+        // Missing profile falls back gracefully to global
+        let sp_missing = SpeakerConfig {
+            id: "ghost".into(),
+            llm_profile: "deleted_profile".into(),
+            ..Default::default()
+        };
+        let (pid, _, eff) = cfg.llm_config_for_speaker(&sp_missing);
+        assert!(pid.is_none());
+        assert_eq!(eff.model, "claude-sonnet-4");
+    }
 }

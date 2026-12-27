@@ -18,7 +18,7 @@ use tracing::{info, warn};
 
 use crate::config::{
     detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig, LlmProtocol,
-    SharedConfig, SpeakerConfig, ThinkingConfig,
+    RulePolicy, SharedConfig, SpeakerConfig, ThinkingConfig,
 };
 use crate::discovery::{is_unknown_mac, parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
@@ -70,6 +70,11 @@ pub fn build_router(state: HttpState) -> Router {
         .route("/api/bypass", get(api_get_bypass).post(api_update_bypass))
         .route("/api/mode", post(api_set_all_mode))
         .route("/api/speakers/{id}/mode", post(api_set_mode))
+        .route(
+            "/api/speakers/{id}/llm_profile",
+            post(api_set_speaker_llm_profile),
+        )
+        .route("/api/speakers/{id}/rules", post(api_set_speaker_rules))
         .route(
             "/api/speakers/{id}/partial_hijack",
             post(api_set_partial_hijack),
@@ -748,7 +753,13 @@ async fn api_get_hijack(State(state): State<HttpState>) -> impl IntoResponse {
             .list_hijack_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token)
             .await
             .unwrap_or_else(|e| format!("offline: {e}"));
-        speakers.push(json!({"id": sp.id, "ip": sp.ip, "live": live}));
+        speakers.push(json!({
+            "id": sp.id,
+            "ip": sp.ip,
+            "policy": sp.hijack_policy,
+            "effective_count": cfg.hijack_rules_for_speaker(sp).len(),
+            "live": live
+        }));
     }
     Json(json!({
         "ok": true,
@@ -942,7 +953,13 @@ async fn api_get_bypass(State(state): State<HttpState>) -> impl IntoResponse {
             .list_bypass_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token)
             .await
             .unwrap_or_else(|e| format!("offline: {e}"));
-        speakers.push(json!({"id": sp.id, "ip": sp.ip, "live": live}));
+        speakers.push(json!({
+            "id": sp.id,
+            "ip": sp.ip,
+            "policy": sp.bypass_policy,
+            "effective_count": cfg.bypass_rules_for_speaker(sp).len(),
+            "live": live
+        }));
     }
     Json(json!({
         "ok": true,
@@ -1166,6 +1183,7 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             ),
         };
         let music = state.music.status(&s.id).await;
+        let (_bound_pid, bound_pname, eff_llm) = cfg.llm_config_for_speaker(s);
         let mac = live_mac
             .filter(|m| !is_unknown_mac(m))
             .unwrap_or_else(|| s.mac.clone());
@@ -1184,9 +1202,17 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             "online": online,
             "mode": mode,
             "partial_hijack": s.partial_hijack,
+            "hijack_policy": s.hijack_policy,
+            "hijack_rules": s.hijack_rules,
             "hijack_count": hijack_count,
             "llm_bypass": s.llm_bypass,
+            "bypass_policy": s.bypass_policy,
+            "bypass_rules": s.bypass_rules,
             "bypass_count": bypass_count,
+            "llm_profile": s.llm_profile,
+            "llm_profile_name": bound_pname,
+            "effective_llm_model": eff_llm.model,
+            "effective_llm_enabled": eff_llm.enabled,
             "ota_hook": ota_hook,
             "nas": nas,
             "status": status,
@@ -1385,9 +1411,7 @@ async fn api_discovery_adopt(
                 mac: mac.clone(),
                 model,
                 ctrl_port,
-                mode: String::new(),
-                partial_hijack: true,
-                llm_bypass: true,
+                ..Default::default()
             };
             cfg.speakers.push(sp.clone());
             (cfg.clone(), sp)
@@ -1589,6 +1613,188 @@ async fn api_set_speaker_ota_hook(
             Json(json!({ "ok": false, "error": e.to_string() })),
         ),
     }
+}
+
+#[derive(Deserialize)]
+struct SetSpeakerLlmProfileReq {
+    #[serde(default)]
+    llm_profile: String,
+}
+
+async fn api_set_speaker_llm_profile(
+    State(state): State<HttpState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SetSpeakerLlmProfileReq>,
+) -> impl IntoResponse {
+    let target_profile = req.llm_profile.trim().to_string();
+    let (cfg, sp) = {
+        let mut guard = state.config.write().await;
+        if !target_profile.is_empty() && guard.find_llm_profile(&target_profile).is_none() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": format!("未找到大模型预设: {target_profile}")})),
+            );
+        }
+        let Some(sp_mut) = guard.speakers.iter_mut().find(|s| s.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"ok": false, "error": "speaker not found"})),
+            );
+        };
+        sp_mut.llm_profile = target_profile.clone();
+        let sp_clone = sp_mut.clone();
+        (guard.clone(), sp_clone)
+    };
+    state
+        .suppress_reload_until_ms
+        .store(now_millis() + 2000, Ordering::Relaxed);
+    if let Err(err) = cfg.save_atomic(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": err.to_string()})),
+        );
+    }
+    state.llm.reset_session(&sp.id).await;
+    let (_, pname, eff_llm) = cfg.llm_config_for_speaker(&sp);
+    let desc = match pname.as_deref() {
+        Some(n) => format!("切换 AI 预设为「{n}」（{}）", eff_llm.model),
+        None => format!("切换 AI 为全局默认（{}）", eff_llm.model),
+    };
+    state.events.push(&sp.id, "CONFIG", desc).await;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "id": sp.id,
+            "llm_profile": sp.llm_profile,
+            "llm_profile_name": pname,
+            "effective_model": eff_llm.model,
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+struct SetSpeakerRulesReq {
+    partial_hijack: Option<bool>,
+    hijack_policy: Option<RulePolicy>,
+    hijack_rules: Option<Vec<String>>,
+    llm_bypass: Option<bool>,
+    bypass_policy: Option<RulePolicy>,
+    bypass_rules: Option<Vec<String>>,
+}
+
+async fn api_set_speaker_rules(
+    State(state): State<HttpState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SetSpeakerRulesReq>,
+) -> impl IntoResponse {
+    let (cfg, sp) = {
+        let mut guard = state.config.write().await;
+        let Some(sp_mut) = guard.speakers.iter_mut().find(|s| s.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"ok": false, "error": "speaker not found"})),
+            );
+        };
+        if let Some(v) = req.partial_hijack {
+            sp_mut.partial_hijack = v;
+        }
+        if let Some(p) = req.hijack_policy {
+            sp_mut.hijack_policy = p;
+        }
+        if let Some(r) = req.hijack_rules {
+            sp_mut.hijack_rules = r;
+        }
+        if let Some(v) = req.llm_bypass {
+            sp_mut.llm_bypass = v;
+        }
+        if let Some(p) = req.bypass_policy {
+            sp_mut.bypass_policy = p;
+        }
+        if let Some(r) = req.bypass_rules {
+            sp_mut.bypass_rules = r;
+        }
+        let sp_clone = sp_mut.clone();
+        if sp_clone.partial_hijack {
+            guard.native_hijack.enabled = true;
+        }
+        if sp_clone.llm_bypass {
+            guard.llm_bypass.enabled = true;
+        }
+        (guard.clone(), sp_clone)
+    };
+    state
+        .suppress_reload_until_ms
+        .store(now_millis() + 2000, Ordering::Relaxed);
+    if let Err(err) = cfg.save_atomic(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": err.to_string()})),
+        );
+    }
+
+    let hijack_effective = cfg.hijack_rules_for_speaker(&sp);
+    let bypass_effective = cfg.bypass_rules_for_speaker(&sp);
+    let mut sync_warnings = Vec::new();
+    let mut hijack_synced = None;
+    let mut bypass_synced = None;
+
+    if !sp.ip.trim().is_empty() {
+        match state
+            .speaker_client
+            .sync_hijack_rules(
+                &sp.ip,
+                sp.ctrl_port,
+                &cfg.server.bridge_token,
+                &hijack_effective,
+            )
+            .await
+        {
+            Ok(n) => hijack_synced = Some(n),
+            Err(e) => sync_warnings.push(format!("劫持规则下发失败: {e}")),
+        }
+        match state
+            .speaker_client
+            .sync_bypass_rules(
+                &sp.ip,
+                sp.ctrl_port,
+                &cfg.server.bridge_token,
+                &bypass_effective,
+            )
+            .await
+        {
+            Ok(n) => bypass_synced = Some(n),
+            Err(e) => sync_warnings.push(format!("放行规则下发失败: {e}")),
+        }
+    } else {
+        sync_warnings.push("音箱当前未在线，将在下次重连时自动同步".to_string());
+    }
+
+    state
+        .events
+        .push(
+            &sp.id,
+            "CONFIG",
+            format!(
+                "已更新单机规则（劫持 {} 条 / 放行 {} 条）",
+                hijack_effective.len(),
+                bypass_effective.len()
+            ),
+        )
+        .await;
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "id": sp.id,
+            "hijack_effective_count": hijack_effective.len(),
+            "bypass_effective_count": bypass_effective.len(),
+            "hijack_synced": hijack_synced,
+            "bypass_synced": bypass_synced,
+            "sync_warning": if sync_warnings.is_empty() { serde_json::Value::Null } else { json!(sync_warnings.join("；")) },
+        })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -2055,6 +2261,7 @@ struct OtaUploadQuery {
 
 #[derive(Deserialize)]
 struct FetchLlmModelsReq {
+    profile_id: Option<String>,
     protocol: Option<LlmProtocol>,
     base_url: Option<String>,
     api_key: Option<String>,
@@ -2066,14 +2273,38 @@ async fn api_llm_models(
     Json(req): Json<FetchLlmModelsReq>,
 ) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
-    let protocol = req.protocol.unwrap_or(cfg.llm.protocol);
-    let base_url = req
+    let base_defaults = req
+        .profile_id
+        .as_deref()
+        .and_then(|pid| cfg.find_llm_profile(pid))
+        .map(|p| cfg.resolve_llm_profile(p))
+        .unwrap_or_else(|| cfg.llm.clone());
+
+    let protocol = req.protocol.unwrap_or(base_defaults.protocol);
+    let req_url = req
         .base_url
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(cfg.llm.base_url);
-    let api_key = req.api_key.unwrap_or(cfg.llm.api_key);
-    let timeout = req.timeout_secs.unwrap_or(cfg.llm.timeout_secs.min(20).max(5));
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let base_url = req_url
+        .map(str::to_string)
+        .unwrap_or_else(|| base_defaults.base_url.clone());
+
+    let req_key = req.api_key.as_deref().map(str::trim).unwrap_or("");
+    let same_as_default = base_url.trim_end_matches('/') == base_defaults.base_url.trim_end_matches('/');
+    let same_as_global = base_url.trim_end_matches('/') == cfg.llm.base_url.trim_end_matches('/');
+    let api_key = if !req_key.is_empty() {
+        req_key.to_string()
+    } else if req_url.is_none() || same_as_default {
+        base_defaults.api_key.clone()
+    } else if same_as_global {
+        cfg.llm.api_key.clone()
+    } else {
+        String::new()
+    };
+    let timeout = req
+        .timeout_secs
+        .unwrap_or(base_defaults.timeout_secs.min(20).max(5));
 
     match state
         .llm
@@ -2097,6 +2328,7 @@ async fn api_llm_models(
 
 #[derive(Deserialize)]
 struct TestLlmReq {
+    profile_id: Option<String>,
     protocol: Option<LlmProtocol>,
     base_url: Option<String>,
     api_key: Option<String>,
@@ -2112,33 +2344,63 @@ async fn api_llm_test(
     State(state): State<HttpState>,
     Json(req): Json<TestLlmReq>,
 ) -> impl IntoResponse {
-    let mut cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await.clone();
+    let mut llm_cfg = req
+        .profile_id
+        .as_deref()
+        .and_then(|pid| cfg.find_llm_profile(pid))
+        .map(|p| cfg.resolve_llm_profile(p))
+        .unwrap_or_else(|| cfg.llm.clone());
+    let orig_base = llm_cfg.base_url.clone();
+    let orig_key = llm_cfg.api_key.clone();
+
     if let Some(p) = req.protocol {
-        cfg.llm.protocol = p;
+        llm_cfg.protocol = p;
     }
-    if let Some(u) = req.base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        cfg.llm.base_url = u;
+    let req_url = req
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(u) = req_url {
+        llm_cfg.base_url = u.to_string();
     }
     if let Some(k) = req.api_key {
-        cfg.llm.api_key = k;
+        let trimmed_k = k.trim();
+        let same_as_orig = llm_cfg.base_url.trim_end_matches('/') == orig_base.trim_end_matches('/');
+        let same_as_global =
+            llm_cfg.base_url.trim_end_matches('/') == cfg.llm.base_url.trim_end_matches('/');
+        if !trimmed_k.is_empty() {
+            llm_cfg.api_key = trimmed_k.to_string();
+        } else if req_url.is_none() || same_as_orig {
+            llm_cfg.api_key = orig_key;
+        } else if same_as_global {
+            llm_cfg.api_key = cfg.llm.api_key.clone();
+        } else {
+            llm_cfg.api_key = String::new();
+        }
     }
     if let Some(m) = req.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        cfg.llm.model = m;
+        llm_cfg.model = m;
     }
     if let Some(t) = req.temperature {
-        cfg.llm.temperature = t;
+        llm_cfg.temperature = t;
     }
     if let Some(mt) = req.max_tokens {
-        cfg.llm.max_tokens = mt;
+        llm_cfg.max_tokens = mt;
     }
     if let Some(to) = req.timeout_secs {
-        cfg.llm.timeout_secs = to;
+        llm_cfg.timeout_secs = to;
     }
     if let Some(th) = req.thinking {
-        cfg.llm.thinking = th;
+        llm_cfg.thinking = th;
     }
 
-    match state.llm.test_connection(&cfg, req.prompt.as_deref()).await {
+    match state
+        .llm
+        .test_connection_with(&cfg, &llm_cfg, req.prompt.as_deref())
+        .await
+    {
         Ok(res) => (
             StatusCode::OK,
             Json(json!({

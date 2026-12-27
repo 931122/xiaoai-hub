@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 use url::Url;
 
-use crate::config::{AppConfig, LlmProtocol, SpeakerConfig, ThinkingMode};
+use crate::config::{AppConfig, LlmConfig, LlmProtocol, SpeakerConfig, ThinkingMode};
 use crate::tools::{ToolContext, ToolSpec, TurnSideEffects};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct ModelOption {
 #[derive(Debug, Clone)]
 pub struct ChatReply {
     pub text: String,
+    pub model: String,
+    pub profile_name: Option<String>,
     pub should_end: bool,
     pub started_new_music: bool,
 }
@@ -180,29 +182,34 @@ impl LlmEngine {
         }
     }
 
+    #[cfg(test)]
     pub async fn test_connection(
         &self,
         cfg: &AppConfig,
         prompt: Option<&str>,
     ) -> anyhow::Result<ConnectionTestResult> {
-        if cfg.llm.base_url.trim().is_empty() {
+        self.test_connection_with(cfg, &cfg.llm, prompt).await
+    }
+
+    pub async fn test_connection_with(
+        &self,
+        cfg: &AppConfig,
+        llm_cfg: &LlmConfig,
+        prompt: Option<&str>,
+    ) -> anyhow::Result<ConnectionTestResult> {
+        if llm_cfg.base_url.trim().is_empty() {
             bail!("请先填写 Base URL");
         }
-        if cfg.llm.model.trim().is_empty() {
+        if llm_cfg.model.trim().is_empty() {
             bail!("请先填写或获取模型名称");
         }
 
         let probe_speaker = SpeakerConfig {
             id: "test".to_string(),
             name: "测试控制台".to_string(),
-            room: String::new(),
-            ip: String::new(),
-            mac: String::new(),
-            model: String::new(),
-            ctrl_port: 19527,
-            mode: String::new(),
             partial_hijack: false,
             llm_bypass: false,
+            ..Default::default()
         };
         let user_prompt = prompt
             .map(str::trim)
@@ -211,10 +218,11 @@ impl LlmEngine {
         let system = "你是一个连通性测试助手，请简短直接回复。";
         let mut side_effects = TurnSideEffects::default();
         let started = Instant::now();
-        let reply = match cfg.llm.protocol {
+        let reply = match llm_cfg.protocol {
             LlmProtocol::Openai => {
                 self.run_openai(
                     cfg,
+                    llm_cfg,
                     &probe_speaker,
                     system,
                     &[],
@@ -227,6 +235,7 @@ impl LlmEngine {
             LlmProtocol::Anthropic => {
                 self.run_anthropic(
                     cfg,
+                    llm_cfg,
                     &probe_speaker,
                     system,
                     &[],
@@ -238,12 +247,12 @@ impl LlmEngine {
             }
         };
         let latency_ms = started.elapsed().as_millis() as u64;
-        let protocol = match cfg.llm.protocol {
+        let protocol = match llm_cfg.protocol {
             LlmProtocol::Openai => "openai",
             LlmProtocol::Anthropic => "anthropic",
         };
         Ok(ConnectionTestResult {
-            model: cfg.llm.model.clone(),
+            model: llm_cfg.model.clone(),
             protocol: protocol.to_string(),
             reply,
             latency_ms,
@@ -256,18 +265,21 @@ impl LlmEngine {
         speaker: &SpeakerConfig,
         user_text: &str,
     ) -> anyhow::Result<ChatReply> {
-        if !cfg.llm.enabled {
+        let (profile_id, profile_name, llm_cfg) = cfg.llm_config_for_speaker(speaker);
+        if !llm_cfg.enabled {
             return Ok(ChatReply {
                 text: format!(
                     "已收到你的指令：{}。当前尚未在配置文件中启用大模型。",
                     user_text
                 ),
+                model: String::new(),
+                profile_name,
                 should_end: true,
                 started_new_music: false,
             });
         }
 
-        let history = self.load_history(cfg, &speaker.id).await;
+        let history = self.load_history(&llm_cfg, &speaker.id).await;
         let specs = self.tools.tool_specs(cfg).await;
         let ha_hint = if cfg.home_assistant.rest.enabled {
             "\nHome Assistant 已启用：控制全屋灯、开关、空调、窗帘、插座等智能家居设备时，必须优先调用 ha_search 搜索实体（不建议限制 domain，因墙壁开关灯常属于 switch 域），拿到 entity_id 后直接调用 ha_call_service 执行，不要多调一次 ha_get_state，也不要因当前 state 与目标相同而跳过执行；仅已配置的传统红外遥控设备才调用 ir_send。"
@@ -276,7 +288,7 @@ impl LlmEngine {
         };
         let system = format!(
             "{}\n当前说话的音箱：{}（房间：{}）。{}",
-            cfg.llm.system_prompt.trim(),
+            llm_cfg.system_prompt.trim(),
             speaker.name,
             if speaker.room.is_empty() {
                 "未指定"
@@ -288,10 +300,11 @@ impl LlmEngine {
 
         let mut side_effects = TurnSideEffects::default();
         let started = Instant::now();
-        let text = match cfg.llm.protocol {
+        let text = match llm_cfg.protocol {
             LlmProtocol::Openai => {
                 self.run_openai(
                     cfg,
+                    &llm_cfg,
                     speaker,
                     &system,
                     &history,
@@ -304,6 +317,7 @@ impl LlmEngine {
             LlmProtocol::Anthropic => {
                 self.run_anthropic(
                     cfg,
+                    &llm_cfg,
                     speaker,
                     &system,
                     &history,
@@ -317,8 +331,9 @@ impl LlmEngine {
         let latency_ms = started.elapsed().as_millis() as u64;
         info!(
             speaker = %speaker.id,
-            model = %cfg.llm.model,
-            base_url = %cfg.llm.base_url,
+            profile = profile_id.as_deref().unwrap_or("default"),
+            model = %llm_cfg.model,
+            base_url = %llm_cfg.base_url,
             latency_ms,
             reply_chars = text.chars().count(),
             "[LLM_OK]"
@@ -327,19 +342,21 @@ impl LlmEngine {
         if side_effects.should_end_conversation {
             self.reset_session(&speaker.id).await;
         } else {
-            self.save_turn(cfg, &speaker.id, user_text, &text).await;
+            self.save_turn(&llm_cfg, &speaker.id, user_text, &text).await;
         }
 
         Ok(ChatReply {
             text,
+            model: llm_cfg.model.clone(),
+            profile_name,
             should_end: side_effects.should_end_conversation,
             started_new_music: side_effects.started_new_music,
         })
     }
 
-    async fn load_history(&self, cfg: &AppConfig, speaker_id: &str) -> Vec<(String, String)> {
+    async fn load_history(&self, llm_cfg: &LlmConfig, speaker_id: &str) -> Vec<(String, String)> {
         let mut map = self.sessions.lock().await;
-        let idle = Duration::from_secs(cfg.llm.session_idle_secs.max(30));
+        let idle = Duration::from_secs(llm_cfg.session_idle_secs.max(30));
         if let Some(st) = map.get(speaker_id) {
             if st.last_active.elapsed() <= idle {
                 return st.turns.clone();
@@ -349,7 +366,13 @@ impl LlmEngine {
         Vec::new()
     }
 
-    async fn save_turn(&self, cfg: &AppConfig, speaker_id: &str, user: &str, assistant: &str) {
+    async fn save_turn(
+        &self,
+        llm_cfg: &LlmConfig,
+        speaker_id: &str,
+        user: &str,
+        assistant: &str,
+    ) {
         let mut map = self.sessions.lock().await;
         let st = map
             .entry(speaker_id.to_string())
@@ -358,7 +381,7 @@ impl LlmEngine {
                 last_active: Instant::now(),
             });
         st.turns.push((user.to_string(), assistant.to_string()));
-        let max = cfg.llm.max_history_turns.max(1);
+        let max = llm_cfg.max_history_turns.max(1);
         if st.turns.len() > max {
             let excess = st.turns.len() - max;
             st.turns.drain(0..excess);
@@ -370,6 +393,7 @@ impl LlmEngine {
     async fn run_openai(
         &self,
         cfg: &AppConfig,
+        llm_cfg: &LlmConfig,
         speaker: &SpeakerConfig,
         system: &str,
         history: &[(String, String)],
@@ -398,29 +422,29 @@ impl LlmEngine {
             })
             .collect();
 
-        let url = format!("{}/chat/completions", normalize_openai_base(&cfg.llm.base_url));
-        let timeout = Duration::from_secs(cfg.llm.timeout_secs.max(5));
-        let is_official_openai = cfg.llm.base_url.contains("api.openai.com");
-        let model_lower = cfg.llm.model.to_ascii_lowercase();
+        let url = format!("{}/chat/completions", normalize_openai_base(&llm_cfg.base_url));
+        let timeout = Duration::from_secs(llm_cfg.timeout_secs.max(5));
+        let is_official_openai = llm_cfg.base_url.contains("api.openai.com");
+        let model_lower = llm_cfg.model.to_ascii_lowercase();
         let is_openai_reasoning = model_lower.starts_with("o1")
             || model_lower.starts_with("o3")
             || model_lower.starts_with("o4")
             || model_lower.starts_with("gpt-5");
         let mut allow_vendor_thinking_flag = !is_official_openai && !is_openai_reasoning;
-        let has_key = !cfg.llm.api_key.trim().is_empty() && cfg.llm.api_key.trim() != "EMPTY";
+        let has_key = !llm_cfg.api_key.trim().is_empty() && llm_cfg.api_key.trim() != "EMPTY";
 
         for round in 0..4 {
             let mut body = json!({
-                "model": cfg.llm.model,
+                "model": llm_cfg.model,
                 "messages": messages,
             });
             if is_openai_reasoning {
-                body["max_completion_tokens"] = json!(cfg.llm.max_tokens);
+                body["max_completion_tokens"] = json!(llm_cfg.max_tokens);
             } else {
-                body["max_tokens"] = json!(cfg.llm.max_tokens);
-                body["temperature"] = json!(cfg.llm.temperature);
+                body["max_tokens"] = json!(llm_cfg.max_tokens);
+                body["temperature"] = json!(llm_cfg.temperature);
             }
-            match cfg.llm.thinking.mode {
+            match llm_cfg.thinking.mode {
                 ThinkingMode::Disabled => {
                     if is_openai_reasoning {
                         body["reasoning_effort"] = json!("low");
@@ -443,7 +467,7 @@ impl LlmEngine {
 
             let mut req = self.http.post(&url).timeout(timeout).json(&body);
             if has_key {
-                req = req.bearer_auth(cfg.llm.api_key.trim());
+                req = req.bearer_auth(llm_cfg.api_key.trim());
             }
             let resp = req.send().await?;
             let mut status = resp.status();
@@ -461,7 +485,7 @@ impl LlmEngine {
                 }
                 let mut retry_req = self.http.post(&url).timeout(timeout).json(&body);
                 if has_key {
-                    retry_req = retry_req.bearer_auth(cfg.llm.api_key.trim());
+                    retry_req = retry_req.bearer_auth(llm_cfg.api_key.trim());
                 }
                 let retry = retry_req.send().await?;
                 status = retry.status();
@@ -522,6 +546,7 @@ impl LlmEngine {
     async fn run_anthropic(
         &self,
         cfg: &AppConfig,
+        llm_cfg: &LlmConfig,
         speaker: &SpeakerConfig,
         system: &str,
         history: &[(String, String)],
@@ -547,28 +572,28 @@ impl LlmEngine {
             })
             .collect();
 
-        let url = format!("{}/messages", normalize_anthropic_base(&cfg.llm.base_url));
-        let timeout = Duration::from_secs(cfg.llm.timeout_secs.max(5));
+        let url = format!("{}/messages", normalize_anthropic_base(&llm_cfg.base_url));
+        let timeout = Duration::from_secs(llm_cfg.timeout_secs.max(5));
         let mut allow_anthropic_thinking_disabled = true;
 
         for round in 0..4 {
             let mut body = json!({
-                "model": cfg.llm.model,
+                "model": llm_cfg.model,
                 "system": system,
                 "messages": messages,
-                "max_tokens": cfg.llm.max_tokens
+                "max_tokens": llm_cfg.max_tokens
             });
-            match cfg.llm.thinking.mode {
+            match llm_cfg.thinking.mode {
                 ThinkingMode::Disabled => {
-                    body["temperature"] = json!(cfg.llm.temperature);
+                    body["temperature"] = json!(llm_cfg.temperature);
                     if allow_anthropic_thinking_disabled {
                         body["thinking"] = json!({ "type": "disabled" });
                     }
                 }
                 ThinkingMode::Enabled => {
                     // Anthropic requires budget_tokens >= 1024 and max_tokens > budget_tokens.
-                    let budget = cfg.llm.thinking.budget_tokens.max(1024);
-                    let effective_max_tokens = cfg.llm.max_tokens.max(budget + 256);
+                    let budget = llm_cfg.thinking.budget_tokens.max(1024);
+                    let effective_max_tokens = llm_cfg.max_tokens.max(budget + 256);
                     body["max_tokens"] = json!(effective_max_tokens);
                     body["thinking"] = json!({
                         "type": "enabled",
@@ -576,7 +601,7 @@ impl LlmEngine {
                     });
                 }
                 ThinkingMode::Auto => {
-                    body["temperature"] = json!(cfg.llm.temperature);
+                    body["temperature"] = json!(llm_cfg.temperature);
                 }
             }
             if !tools_json.is_empty() {
@@ -586,7 +611,7 @@ impl LlmEngine {
             let resp = self
                 .http
                 .post(&url)
-                .header("x-api-key", cfg.llm.api_key.trim())
+                .header("x-api-key", llm_cfg.api_key.trim())
                 .header("anthropic-version", "2023-06-01")
                 .timeout(timeout)
                 .json(&body)
@@ -596,7 +621,7 @@ impl LlmEngine {
             let mut body_text = resp.text().await.unwrap_or_default();
 
             if !status.is_success()
-                && cfg.llm.thinking.mode == ThinkingMode::Disabled
+                && llm_cfg.thinking.mode == ThinkingMode::Disabled
                 && body.get("thinking").is_some()
                 && body_text.contains("thinking")
             {
@@ -608,7 +633,7 @@ impl LlmEngine {
                 let retry = self
                     .http
                     .post(&url)
-                    .header("x-api-key", cfg.llm.api_key.trim())
+                    .header("x-api-key", llm_cfg.api_key.trim())
                     .header("anthropic-version", "2023-06-01")
                     .timeout(timeout)
                     .json(&body)
@@ -889,12 +914,9 @@ mod tests {
             name: "小爱音箱Pro".to_string(),
             room: "客厅".to_string(),
             ip: "127.0.0.1".to_string(),
-            mac: String::new(),
             model: "LX06".to_string(),
-            ctrl_port: 19527,
             mode: "llm".to_string(),
-            partial_hijack: true,
-            llm_bypass: true,
+            ..Default::default()
         }
     }
 
@@ -1210,5 +1232,111 @@ mod tests {
         assert!(err.contains("502"));
         assert!(err.contains("Bad Gateway"));
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn per_speaker_llm_profiles_route_to_distinct_apis_and_prompts() {
+        use crate::config::LlmProfileConfig;
+
+        let app_global = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(
+                    headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer sk-global")
+                );
+                let model = body["model"].as_str().unwrap_or("");
+                let sys = body["messages"][0]["content"].as_str().unwrap_or("");
+                assert!(sys.contains("全局人设"));
+                Json(json!({
+                    "choices": [{ "message": { "role": "assistant", "content": format!("global:{model}") } }]
+                }))
+            }),
+        );
+
+        let app_custom = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(
+                    headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer sk-bedroom")
+                );
+                let model = body["model"].as_str().unwrap_or("");
+                let sys = body["messages"][0]["content"].as_str().unwrap_or("");
+                assert!(sys.contains("卧室人设"));
+                Json(json!({
+                    "choices": [{ "message": { "role": "assistant", "content": format!("bedroom:{model}") } }]
+                }))
+            }),
+        );
+
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        let s1 = tokio::spawn(async move {
+            let _ = axum::serve(l1, app_global).await;
+        });
+
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let s2 = tokio::spawn(async move {
+            let _ = axum::serve(l2, app_custom).await;
+        });
+
+        let mut cfg = test_config();
+        cfg.llm.enabled = true;
+        cfg.llm.protocol = LlmProtocol::Openai;
+        cfg.llm.base_url = format!("http://{addr1}/v1");
+        cfg.llm.api_key = "sk-global".into();
+        cfg.llm.model = "global-model".into();
+        cfg.llm.system_prompt = "全局人设".into();
+
+        cfg.llm_profiles = vec![LlmProfileConfig {
+            id: "bedroom_ai".into(),
+            name: "卧室AI".into(),
+            enabled: true,
+            protocol: Some(LlmProtocol::Openai),
+            base_url: format!("http://{addr2}/v1"),
+            api_key: "sk-bedroom".into(),
+            model: "bedroom-fast".into(),
+            temperature: 0.4,
+            max_tokens: 256,
+            timeout_secs: 15,
+            max_history_turns: 4,
+            session_idle_secs: 120,
+            thinking: ThinkingConfig::default(),
+            system_prompt: "卧室人设".into(),
+        }];
+
+        let engine = make_test_engine(cfg.clone());
+        let sp_living = SpeakerConfig {
+            id: "lx06".into(),
+            name: "客厅音箱".into(),
+            room: "客厅".into(),
+            ..Default::default()
+        };
+        let sp_bedroom = SpeakerConfig {
+            id: "oh2p".into(),
+            name: "卧室音箱".into(),
+            room: "卧室".into(),
+            llm_profile: "bedroom_ai".into(),
+            ..Default::default()
+        };
+
+        let r1 = engine.chat(&cfg, &sp_living, "你好").await.unwrap();
+        assert_eq!(r1.text, "global:global-model");
+        assert_eq!(r1.model, "global-model");
+        assert!(r1.profile_name.is_none());
+
+        let r2 = engine.chat(&cfg, &sp_bedroom, "你好").await.unwrap();
+        assert_eq!(r2.text, "bedroom:bedroom-fast");
+        assert_eq!(r2.model, "bedroom-fast");
+        assert_eq!(r2.profile_name.as_deref(), Some("卧室AI"));
+
+        s1.abort();
+        s2.abort();
     }
 }

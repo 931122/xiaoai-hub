@@ -8,12 +8,13 @@
   - 音箱上电未绑定时自动发送 `ANNOUNCE` 信标，服务端支持局域网广播扫描（`XIAOAI_DISCOVER`）识别机型（`LX06`/`OH2P`）、固件版本与硬件 `MAC`。
   - **老设备按 MAC 自动重连**：已绑定设备在路由器 DHCP 重新分配 IP 后由服务端按 MAC 自动刷新 IP 并重连；**新设备网页一键纳管**：未绑定的新音箱出现在 Web 控制台「发现未绑定音箱」列表，点击「连接并纳管」即完成 `CONNECT` 握手（音箱直接从握手包源地址学习服务端 IP，服务端按出站网卡自动推导媒体流地址，双端均无需手填 IP）。
 - **音箱端极简部署**：音箱 `/data` 下仅保留 1 个统一控制脚本 `/data/init.sh` 与 1 个 `/data/xiaoai/` 目录（4 个文件，总计约 420 KB），无常驻脚本进程。
-- **三模式语音引擎 + 双向文字劫持与放行**：
+- **三模式语音引擎 + 双向文字劫持与放行（支持单音箱独立规则）**：
   - `native`（原厂小爱模式）：支持按音箱勾选开启**部分文字零漏音劫持**（前缀 `^` / 精确 `=` / 包含匹配 + 前缀剥离），命中关键词转交本地大模型或快路径，未命中 100% 走原厂小爱。
   - `llm`（全量文字劫持模式）：复用小爱免费云端 ASR，默认全量拦截原厂播报并交由本服务处理（共享触发前缀自动剥离），同时支持按音箱勾选开启**原厂白名单反向放行**（如闹钟、倒计时、蓝牙等指令直接放行回原厂小爱原生执行）。
+  - **单音箱独立规则策略**：劫持规则与放行规则均支持按音箱设置 `inherit`（跟随全局）、`append`（全局 + 本机追加）或 `override`（仅用本机独立规则），按设备独立下发。
   - `llm_audio`（纯音频隔离模式）：底层截断音频流并转发至外部 Whisper / OpenAI Realtime ASR（同样支持触发前缀剥离）。
 - **红外学习与可选老固件防死机热补丁**：支持在 Web 控制台选择音箱直接触发红外学习与抓取上次米家码；针对老版固件（LX06 `1.94.41` / OH2P `1.62.41`）中 `libir-agent-codec.so` 的 `ir_code_decode` 缺 `\0` 越界导致红灯重启的问题，提供**独立可选、自检退让式**的 `libir_fix.so` 热补丁（官方后续固件修复后可通过 `/data/init.sh ir-fix disable` 或直接删除该文件零残留移除，不影响 Hub 任何功能）。
-- **多源能力集成**：支持 OpenAI / Anthropic 协议大模型（自动兼容推理思考参数）、Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
+- **多源能力集成与多套 AI 预设**：支持 OpenAI / Anthropic 协议大模型（自动获取模型列表、自动兼容推理思考参数），支持配置**多套命名 AI 预设（`llm_profiles`）**并为不同音箱分别绑定不同的 API、模型与系统提示词；集成 Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
 - **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），默认通过内置 `tinysvcmdns` 广播（不因原厂重启 `mdnsd` 掉线，兼容 LX06 与 OH2P），走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
 - **内置固件解包、补丁打包与 OTA 保留 Root 服务**：集成进 `xiaoai-hub` 服务端与 Web 控制台，支持查询小米官方最新固件、在线/本地上传 `.bin` 自动打补丁重打包，并支持音箱 `/data/ota-hook.sh` 在原厂 OTA 升级时自动经由 Hub 重打包并校验 SHA256 后刷入非活动分区，升级不丢 SSH 和 `/data`。
 
@@ -193,8 +194,8 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 
 若在 `hub/config.yaml` 中设置了 `server.admin_token`，除 `/health` 与 `/media/*` 外所有 `/api/*` 请求均需携带 `X-Admin-Token` 或 `Authorization: Bearer <token>`：
 
-- 设备发现与语音：`GET /api/discovery`、`POST /api/discovery/scan`、`POST /api/discovery/adopt`、`POST /api/speakers/{id}/unbind`、`GET /api/speakers`、`POST /api/speakers/{id}/mode`、`POST /api/speakers/{id}/tts`、`POST /api/speakers/{id}/volume`
-- 文字劫持与放行：`GET|POST /api/hijack`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/hijack/test`、`GET|POST /api/bypass`、`POST /api/speakers/{id}/llm_bypass`、`POST /api/speakers/{id}/bypass/test`
+- 设备发现与语音：`GET /api/discovery`、`POST /api/discovery/scan`、`POST /api/discovery/adopt`、`POST /api/speakers/{id}/unbind`、`GET /api/speakers`、`POST /api/speakers/{id}/mode`、`POST /api/speakers/{id}/llm_profile`、`POST /api/speakers/{id}/tts`、`POST /api/speakers/{id}/volume`
+- 文字劫持与放行：`GET|POST /api/hijack`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/hijack/test`、`GET|POST /api/bypass`、`POST /api/speakers/{id}/llm_bypass`、`POST /api/speakers/{id}/bypass/test`、`POST /api/speakers/{id}/rules`
 - 红外控制与学习：`POST /api/speakers/{id}/ir`、`POST /api/speakers/{id}/ir/learn`、`GET /api/speakers/{id}/ir/last`
 - 大模型与语音识别：`POST /api/llm/models`、`POST /api/llm/test`、`POST /api/asr/models`、`POST /api/ha/test`
 - 音乐与 MCP：`GET|POST /api/speakers/{id}/music`、`POST /api/music/rescan`、`GET /api/mcp/tools`、`POST /api/mcp/refresh`

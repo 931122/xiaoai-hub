@@ -30,6 +30,11 @@ speakers: []
   #   mode: ""
   #   partial_hijack: true
   #   llm_bypass: true
+  #   llm_profile: ""          # 留空使用全局默认 llm；填写 llm_profiles 中的 id 则走对应预设
+  #   hijack_policy: "inherit" # inherit (跟随全局) | append (全局+本机追加) | override (仅用本机规则)
+  #   hijack_rules: []
+  #   bypass_policy: "inherit" # inherit | append | override
+  #   bypass_rules: []
 
 dialog:
   # 播完回复后是否免二次唤醒自动进入下一轮连续对话
@@ -132,6 +137,26 @@ llm:
     查询时间调用 get_current_time；查询天气调用 get_weather；查实时新闻或资料调用 web_search；
     控制智能家居优先调用 Home Assistant 或 MCP 工具；控制红外设备调用 ir_send；播放音乐调用 music_* 工具；
     用户说再见、拜拜、不用了、先这样时，必须调用 end_conversation 工具并用一句简短告别回复。
+
+# 可选：多套大模型预设（不同音箱可通过 speakers[].llm_profile 绑定不同接口、模型或人设）
+# base_url / api_key / model / system_prompt 留空时自动继承上方全局 llm（若填了不同 base_url 且 api_key 留空则不透传全局密钥）
+llm_profiles: []
+  # - id: "bedroom_fast"
+  #   name: "卧室快模型"
+  #   enabled: true
+  #   protocol: "openai"
+  #   base_url: "https://api.deepseek.com/v1"
+  #   api_key: "sk-bedroom-key"
+  #   model: "deepseek-chat"
+  #   temperature: 0.5
+  #   max_tokens: 512
+  #   timeout_secs: 20
+  #   max_history_turns: 6
+  #   session_idle_secs: 180
+  #   thinking:
+  #     mode: "disabled"
+  #     budget_tokens: 1024
+  #   system_prompt: ""
 
 agent:
   timezone: "Asia/Shanghai"

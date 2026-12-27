@@ -286,6 +286,49 @@
     font-weight: 600;
   }
 
+  /* Pill selector bar */
+  .pill-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-sub);
+  }
+  .pill-list {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pill-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-2);
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background .12s, border-color .12s, color .12s;
+  }
+  .pill-btn:hover { background: var(--bg); color: var(--text); }
+  .pill-btn.active {
+    background: var(--accent-soft);
+    border-color: #93c5fd;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .pill-btn.add {
+    border-style: dashed;
+    color: var(--accent);
+    border-color: #93c5fd;
+    background: transparent;
+  }
+  .pill-btn.add:hover { background: var(--accent-soft); }
+
   /* Badges */
   .tag {
     display: inline-flex;
@@ -696,6 +739,18 @@
           </div>
         </div>
 
+        <div class="card" id="sp-rules-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">单音箱独立规则（可选）</h2>
+              <p class="card-desc">默认所有音箱跟随上方全局规则；如需让某台音箱追加专属词或完全使用独立规则，可在此单独配置并立即下发</p>
+            </div>
+            <button class="btn primary sm" onclick="saveActiveSpeakerRules()">保存并下发本机规则</button>
+          </div>
+          <div id="sp-rules-bar" class="pill-bar"></div>
+          <div id="sp-rules-body" class="card-body"></div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <div>
@@ -721,18 +776,37 @@
       <!-- TAB 3: 能力与服务 -->
       <section id="tab-services" class="tab">
         <!-- LLM -->
-        <div class="card">
+        <div class="card" id="llm-card">
           <div class="card-head">
             <div>
               <h2 class="card-title">大模型对话</h2>
-              <p class="card-desc">处理文字劫持、原厂部分劫持与纯音频识别后的自然语言问答与工具调用</p>
+              <p class="card-desc">支持全局默认配置与多套命名预设，可在「设备与控制」中为不同音箱绑定不同接口、模型与人设</p>
             </div>
             <div class="row">
               <button type="button" class="btn sm" id="btn-llm-test" onclick="testLlmConnection()">测试连接</button>
-              <label class="check"><input type="checkbox" id="llm-enabled" onchange="markDirty()" /> 启用</label>
+              <label class="check"><input type="checkbox" id="llm-enabled" onchange="onLlmEnabledChange()" /> 启用</label>
             </div>
           </div>
+          <div id="llm-profile-bar" class="pill-bar"></div>
           <div class="card-body">
+            <div id="llm-profile-meta" class="sub-panel" style="display:none;margin-bottom:14px;">
+              <div class="grid-3" style="align-items:end;">
+                <div class="field" style="margin-bottom:0;">
+                  <label>预设名称</label>
+                  <input type="text" id="llm-prof-name" placeholder="例如：卧室快模型 / 客厅Claude" oninput="onActiveProfileNameInput()" />
+                </div>
+                <div class="field" style="margin-bottom:0;">
+                  <label>预设 ID（用于音箱绑定）</label>
+                  <input type="text" id="llm-prof-id" class="mono" placeholder="例如：bedroom_fast" onchange="onActiveProfileIdChange()" />
+                </div>
+                <div class="row" style="justify-content:flex-end;">
+                  <button type="button" class="btn sm danger" onclick="deleteActiveLlmProfile()">删除此预设</button>
+                </div>
+              </div>
+              <div class="muted" style="font-size:12px;margin-top:8px;">
+                Base URL、API Key、模型名称或系统提示词留空时自动继承「全局默认」；若填写了不同 Base URL 且 API Key 留空，则不会透传全局密钥。
+              </div>
+            </div>
             <div class="grid-2">
               <div class="field">
                 <label>协议</label>
@@ -1089,6 +1163,7 @@
                     <th style="width:146px;">硬件 MAC</th>
                     <th style="width:76px;">端口</th>
                     <th style="width:110px;">独立模式</th>
+                    <th style="width:136px;">AI 预设</th>
                     <th style="width:72px;">部分劫持</th>
                     <th style="width:72px;">原厂放行</th>
                     <th style="width:116px;">操作</th>
@@ -1311,6 +1386,8 @@ let mcpTools = [];
 let lastEventId = 0;
 let eventBuffer = [];
 let isDirty = false;
+let activeLlmSlot = 'default';
+let activeRuleSpeakerId = '';
 
 const tabTitles = {
   devices: '设备与控制',
@@ -1430,6 +1507,7 @@ async function reloadAll() {
     renderDashboard();
     renderHijackTable();
     renderBypassTable();
+    renderSpeakerRulesCard();
     renderMcpTable();
     renderSpeakersCfg();
     renderIrCfg();
@@ -1462,23 +1540,15 @@ function updateHijackMetric() {
 
 function populateForms() {
   const c = stateCfg;
+  c.llm_profiles = c.llm_profiles || [];
+  if (activeLlmSlot !== 'default' && !c.llm_profiles.some(p => p.id === activeLlmSlot)) {
+    activeLlmSlot = 'default';
+  }
   const hj = c.native_hijack || {};
   document.getElementById('hj-include-fp').checked = !!hj.include_fast_paths;
   document.getElementById('hj-continuous').checked = !!hj.continuous_dialog;
 
-  document.getElementById('llm-enabled').checked = !!c.llm.enabled;
-  document.getElementById('llm-protocol').value = c.llm.protocol || 'openai';
-  document.getElementById('llm-model').value = c.llm.model || '';
-  document.getElementById('llm-base-url').value = c.llm.base_url || '';
-  document.getElementById('llm-api-key').value = c.llm.api_key || '';
-  document.getElementById('llm-temp').value = c.llm.temperature ?? 0.5;
-  document.getElementById('llm-max-tokens').value = c.llm.max_tokens ?? 512;
-  document.getElementById('llm-timeout').value = c.llm.timeout_secs ?? 30;
-  document.getElementById('llm-history').value = c.llm.max_history_turns ?? 8;
-  document.getElementById('llm-idle').value = c.llm.session_idle_secs ?? 180;
-  document.getElementById('llm-thinking-mode').value = (c.llm.thinking && c.llm.thinking.mode) || 'auto';
-  document.getElementById('llm-thinking-budget').value = (c.llm.thinking && c.llm.thinking.budget_tokens) ?? 1024;
-  document.getElementById('llm-prompt').value = c.llm.system_prompt || '';
+  loadActiveLlmForm();
 
   document.getElementById('dlg-continuous').checked = !!c.dialog.continuous_dialog;
   document.getElementById('dlg-sync-tts').checked = !!c.dialog.sync_tts;
@@ -1554,7 +1624,6 @@ function populateForms() {
   document.getElementById('ota-work-dir').value = ota.work_dir || './data/ota';
   document.getElementById('ota-ssh-pass').value = ota.ssh_password || '';
 
-  syncModelControlAfterLoad('llm');
   syncModelControlAfterLoad('asr');
 }
 
@@ -1564,21 +1633,7 @@ function collectForms() {
   c.native_hijack.include_fast_paths = document.getElementById('hj-include-fp').checked;
   c.native_hijack.continuous_dialog = document.getElementById('hj-continuous').checked;
 
-  c.llm.enabled = document.getElementById('llm-enabled').checked;
-  c.llm.protocol = document.getElementById('llm-protocol').value;
-  c.llm.model = document.getElementById('llm-model').value.trim();
-  c.llm.base_url = document.getElementById('llm-base-url').value.trim();
-  c.llm.api_key = document.getElementById('llm-api-key').value;
-  c.llm.temperature = parseFloat(document.getElementById('llm-temp').value) || 0.5;
-  c.llm.max_tokens = parseInt(document.getElementById('llm-max-tokens').value, 10) || 512;
-  c.llm.timeout_secs = parseInt(document.getElementById('llm-timeout').value, 10) || 30;
-  c.llm.max_history_turns = parseInt(document.getElementById('llm-history').value, 10) || 8;
-  c.llm.session_idle_secs = parseInt(document.getElementById('llm-idle').value, 10) || 180;
-  c.llm.thinking = {
-    mode: document.getElementById('llm-thinking-mode').value,
-    budget_tokens: parseInt(document.getElementById('llm-thinking-budget').value, 10) || 1024
-  };
-  c.llm.system_prompt = document.getElementById('llm-prompt').value;
+  flushActiveLlmForm();
 
   c.dialog.continuous_dialog = document.getElementById('dlg-continuous').checked;
   c.dialog.sync_tts = document.getElementById('dlg-sync-tts').checked;
@@ -1771,6 +1826,9 @@ function renderDashboard() {
         sp.model ? (sp.rom ? `${sp.model} ${sp.rom}` : sp.model) : '',
         sp.mac ? `MAC ${sp.mac}` : ''
       ].filter(Boolean).join(' · ');
+      const policyBadge = (pol) => pol === 'override'
+        ? '<span class="tag info" style="margin-left:4px;">独立规则</span>'
+        : (pol === 'append' ? '<span class="tag warn" style="margin-left:4px;">+本机规则</span>' : '');
       return `
         <div class="sp-card">
           <div class="row-between">
@@ -1790,7 +1848,18 @@ function renderDashboard() {
               <button class="${m==='llm'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','llm')">全量文字</button>
               <button class="${m==='llm_audio'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','llm_audio')">纯音频</button>
             </div>
-            <button class="btn ghost sm" onclick="switchTab('hijack')">管理规则</button>
+            <button class="btn ghost sm" onclick="openSpeakerRules('${esc(sp.id)}')">管理规则</button>
+          </div>
+
+          <div class="row-between" style="padding:7px 10px;background:var(--surface-sub);border:1px solid var(--border);border-radius:var(--radius-sm);">
+            <span style="font-size:12.5px;color:var(--text-2);white-space:nowrap;">AI 模型预设</span>
+            <div class="row" style="flex-wrap:nowrap;gap:6px;">
+              <select style="width:auto;min-width:155px;max-width:225px;padding:4px 8px;font-size:12.5px;"
+                onchange="setSpeakerLlmProfile('${esc(sp.id)}', this.value)">
+                ${buildLlmProfileOptionsHtml(sp.llm_profile || '')}
+              </select>
+              <button class="btn ghost sm" onclick="openLlmProfiles('${esc(sp.llm_profile || 'default')}')">预设</button>
+            </div>
           </div>
 
           <div class="row-between" style="padding:8px 10px;background:var(--surface-sub);border:1px solid var(--border);border-radius:var(--radius-sm);">
@@ -1798,14 +1867,14 @@ function renderDashboard() {
               <label class="check">
                 <input type="checkbox" ${sp.partial_hijack?'checked':''}
                   onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
-                <span>部分文字劫持</span>
+                <span>部分文字劫持</span>${policyBadge(sp.hijack_policy)}
               </label>
               <span class="muted">${sp.partial_hijack ? `已生效 ${sp.hijack_count ?? 0} 条劫持规则` : '未勾选，纯原厂小爱'}</span>
             ` : m === 'llm' ? `
               <label class="check">
                 <input type="checkbox" ${sp.llm_bypass!==false?'checked':''}
                   onchange="toggleSpeakerLlmBypass('${esc(sp.id)}', this.checked)" />
-                <span>原厂白名单放行</span>
+                <span>原厂白名单放行</span>${policyBadge(sp.bypass_policy)}
               </label>
               <span class="muted">${sp.llm_bypass!==false ? `已全量劫持（放行 ${sp.bypass_count ?? 0} 条原厂规则）` : '已全量劫持（100% 接管）'}</span>
             ` : `
@@ -1878,6 +1947,42 @@ async function setSpeakerMode(id, mode) {
     toast(`已将 ${id} 切换为 ${mode}`);
     await reloadAll();
   } catch (e) { toast(e.message, true); }
+}
+
+async function setSpeakerLlmProfile(id, profileId) {
+  try {
+    if (isDirty) await saveFullConfig(true);
+    const r = await api(`/api/speakers/${encodeURIComponent(id)}/llm_profile`, {
+      method: 'POST',
+      body: JSON.stringify({ llm_profile: profileId || '' })
+    });
+    const label = r.llm_profile_name ? `预设「${r.llm_profile_name}」` : '全局默认';
+    toast(`${id} 已切换为 ${label}（${r.effective_model || '未配置'}）`);
+    await reloadAll();
+  } catch (e) {
+    toast('切换 AI 预设失败：' + e.message, true);
+    await reloadAll();
+  }
+}
+
+function openLlmProfiles(slot = 'default') {
+  if (stateCfg) {
+    flushActiveLlmForm();
+    const exists = slot === 'default' || (stateCfg.llm_profiles || []).some(p => p.id === slot);
+    activeLlmSlot = exists ? slot : 'default';
+    loadActiveLlmForm();
+  }
+  switchTab('services');
+  const card = document.getElementById('llm-card');
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function openSpeakerRules(spId) {
+  activeRuleSpeakerId = spId || '';
+  switchTab('hijack');
+  renderSpeakerRulesCard();
+  const card = document.getElementById('sp-rules-card');
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 async function toggleSpeakerPartialHijack(id, enabled) {
@@ -2174,6 +2279,224 @@ async function saveBypassOnly() {
   } catch (e) { toast('保存失败：' + e.message, true); }
 }
 
+/* Per-Speaker Independent Hijack & Bypass Rules */
+function getGlobalRuleCounts() {
+  const hj = (stateCfg && stateCfg.native_hijack) || {};
+  const hjSet = new Set((hj.rules || []).filter(Boolean));
+  if (hj.include_fast_paths) {
+    ((stateCfg && stateCfg.fast_paths) || []).forEach(fp => (fp.keywords || []).forEach(k => k && hjSet.add(k)));
+  }
+  const bp = (stateCfg && stateCfg.llm_bypass) || {};
+  const bpSet = new Set((bp.rules || []).filter(Boolean));
+  return { hijack: hj.enabled !== false ? hjSet.size : 0, bypass: bp.enabled !== false ? bpSet.size : 0 };
+}
+
+function renderSpeakerRulesCard() {
+  const bar = document.getElementById('sp-rules-bar');
+  const body = document.getElementById('sp-rules-body');
+  if (!bar || !body || !stateCfg) return;
+  const speakers = stateCfg.speakers || [];
+  if (!speakers.length) {
+    bar.innerHTML = '';
+    body.innerHTML = '<div class="muted">尚未绑定音箱，绑定后可在此按单台音箱定制劫持与放行规则。</div>';
+    return;
+  }
+  if (!activeRuleSpeakerId || !speakers.some(s => s.id === activeRuleSpeakerId)) {
+    activeRuleSpeakerId = speakers[0].id;
+  }
+  const spIdx = speakers.findIndex(s => s.id === activeRuleSpeakerId);
+  const sp = speakers[spIdx];
+  sp.hijack_policy = sp.hijack_policy || 'inherit';
+  sp.hijack_rules = sp.hijack_rules || [];
+  sp.bypass_policy = sp.bypass_policy || 'inherit';
+  sp.bypass_rules = sp.bypass_rules || [];
+
+  bar.innerHTML = `<div class="pill-list">${speakers.map(s => {
+    const customized = (s.hijack_policy && s.hijack_policy !== 'inherit') || (s.bypass_policy && s.bypass_policy !== 'inherit');
+    return `<button type="button" class="pill-btn ${s.id === sp.id ? 'active' : ''}" onclick="selectRuleSpeaker('${esc(s.id)}')">
+      ${esc(s.name)}（${esc(s.id)}）${customized ? ' · 已自定义' : ''}
+    </button>`;
+  }).join('')}</div>`;
+
+  const counts = getGlobalRuleCounts();
+
+  const renderRuleSubPanel = (kind) => {
+    const isHijack = kind === 'hijack';
+    const title = isHijack ? '原厂模式 · 部分文字劫持' : '全量文字模式 · 原厂放行白名单';
+    const toggleKey = isHijack ? 'partial_hijack' : 'llm_bypass';
+    const policyKey = isHijack ? 'hijack_policy' : 'bypass_policy';
+    const rulesKey = isHijack ? 'hijack_rules' : 'bypass_rules';
+    const enabled = sp[toggleKey] !== false;
+    const policy = sp[policyKey] || 'inherit';
+    const rules = sp[rulesKey] || [];
+    const globalCount = isHijack ? counts.hijack : counts.bypass;
+    const defaultType = isHijack ? '^' : '';
+    const placeholder = isHijack ? '如：帮我问 / 卧室灯' : '如：闹钟 / 倒计时 / 蓝牙';
+
+    let detailHtml = '';
+    if (policy === 'inherit') {
+      detailHtml = `<div class="muted" style="font-size:12.5px;margin-top:8px;">
+        当前继承上方全局规则（共 ${globalCount} 条）；切换为「追加」或「独立」可为本机单独维护规则。
+      </div>`;
+    } else {
+      const rowsHtml = rules.length ? rules.map((raw, rIdx) => {
+        const p = parseRule(raw);
+        return `
+          <tr>
+            <td style="width:104px;padding:6px 8px;">
+              <select style="padding:4px 6px;font-size:12px;" onchange="updateSpeakerRuleRow('${kind}',${rIdx},this.value,null)">
+                <option value="^" ${p.type==='^'?'selected':''}>前缀</option>
+                <option value="" ${p.type===''?'selected':''}>包含</option>
+                <option value="=" ${p.type==='='?'selected':''}>精确</option>
+              </select>
+            </td>
+            <td style="padding:6px 8px;">
+              <input type="text" style="padding:4px 8px;font-size:12.5px;" value="${esc(p.text)}" onchange="updateSpeakerRuleRow('${kind}',${rIdx},null,this.value)" />
+            </td>
+            <td style="width:62px;padding:6px 8px;">
+              <button type="button" class="btn sm danger" onclick="deleteSpeakerRuleRow('${kind}',${rIdx})">删除</button>
+            </td>
+          </tr>
+        `;
+      }).join('') : `<tr><td colspan="3" class="muted" style="padding:8px;">暂无本机规则，请在下方添加</td></tr>`;
+
+      detailHtml = `
+        <div class="muted" style="font-size:12px;margin:8px 0;">
+          ${policy === 'append' ? `在全局 ${globalCount} 条规则基础上，额外追加以下本机规则：` : '完全忽略全局规则，本机仅生效以下独立规则：'}
+        </div>
+        <div class="table-wrap" style="border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);">
+          <table>
+            <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr class="add-row">
+                <td style="width:104px;padding:6px 8px;">
+                  <select id="sp-rule-new-type-${kind}" style="padding:4px 6px;font-size:12px;">
+                    <option value="^" ${defaultType==='^'?'selected':''}>前缀</option>
+                    <option value="" ${defaultType===''?'selected':''}>包含</option>
+                    <option value="=">精确</option>
+                  </select>
+                </td>
+                <td style="padding:6px 8px;">
+                  <input type="text" id="sp-rule-new-text-${kind}" style="padding:4px 8px;font-size:12.5px;" placeholder="${placeholder}" onkeydown="if(event.key==='Enter')addSpeakerRuleRow('${kind}')" />
+                </td>
+                <td style="width:62px;padding:6px 8px;">
+                  <button type="button" class="btn sm primary" onclick="addSpeakerRuleRow('${kind}')">添加</button>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="sub-panel">
+        <div class="row-between" style="margin-bottom:10px;">
+          <h4 style="margin:0;">${title}</h4>
+          <label class="check">
+            <input type="checkbox" ${enabled?'checked':''} onchange="setSpeakerRuleField('${toggleKey}', this.checked)" />
+            <span>启用</span>
+          </label>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label>规则策略</label>
+          <select onchange="setSpeakerRuleField('${policyKey}', this.value)">
+            <option value="inherit" ${policy==='inherit'?'selected':''}>跟随全局规则</option>
+            <option value="append" ${policy==='append'?'selected':''}>全局规则 + 本机追加</option>
+            <option value="override" ${policy==='override'?'selected':''}>仅用本机独立规则</option>
+          </select>
+        </div>
+        ${detailHtml}
+      </div>
+    `;
+  };
+
+  body.innerHTML = `<div class="grid-2">${renderRuleSubPanel('hijack')}${renderRuleSubPanel('bypass')}</div>`;
+}
+
+function getActiveRuleSpeaker() {
+  if (!stateCfg || !stateCfg.speakers) return null;
+  return stateCfg.speakers.find(s => s.id === activeRuleSpeakerId) || null;
+}
+
+function selectRuleSpeaker(id) {
+  activeRuleSpeakerId = id;
+  renderSpeakerRulesCard();
+}
+
+function setSpeakerRuleField(field, val) {
+  const sp = getActiveRuleSpeaker();
+  if (!sp) return;
+  sp[field] = val;
+  markDirty();
+  renderSpeakerRulesCard();
+}
+
+function addSpeakerRuleRow(kind) {
+  const sp = getActiveRuleSpeaker();
+  if (!sp) return;
+  const typeEl = document.getElementById(`sp-rule-new-type-${kind}`);
+  const textEl = document.getElementById(`sp-rule-new-text-${kind}`);
+  const text = (textEl && textEl.value || '').trim();
+  if (!text) return;
+  const type = typeEl ? typeEl.value : '';
+  const rule = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
+  const key = kind === 'hijack' ? 'hijack_rules' : 'bypass_rules';
+  sp[key] = sp[key] || [];
+  if (!sp[key].includes(rule)) sp[key].push(rule);
+  textEl.value = '';
+  markDirty();
+  renderSpeakerRulesCard();
+}
+
+function updateSpeakerRuleRow(kind, idx, newType, newText) {
+  const sp = getActiveRuleSpeaker();
+  if (!sp) return;
+  const key = kind === 'hijack' ? 'hijack_rules' : 'bypass_rules';
+  const cur = parseRule((sp[key] || [])[idx] || '');
+  const type = newType !== null ? newType : cur.type;
+  const text = (newText !== null ? newText : cur.text).trim();
+  if (!text) return;
+  sp[key][idx] = type + text;
+  markDirty();
+  renderSpeakerRulesCard();
+}
+
+function deleteSpeakerRuleRow(kind, idx) {
+  const sp = getActiveRuleSpeaker();
+  if (!sp) return;
+  const key = kind === 'hijack' ? 'hijack_rules' : 'bypass_rules';
+  (sp[key] || []).splice(idx, 1);
+  markDirty();
+  renderSpeakerRulesCard();
+}
+
+async function saveActiveSpeakerRules() {
+  const sp = getActiveRuleSpeaker();
+  if (!sp) return;
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(sp.id)}/rules`, {
+      method: 'POST',
+      body: JSON.stringify({
+        partial_hijack: sp.partial_hijack !== false,
+        hijack_policy: sp.hijack_policy || 'inherit',
+        hijack_rules: sp.hijack_rules || [],
+        llm_bypass: sp.llm_bypass !== false,
+        bypass_policy: sp.bypass_policy || 'inherit',
+        bypass_rules: sp.bypass_rules || []
+      })
+    });
+    if (r.sync_warning) {
+      toast(`已保存 ${sp.name} 规则（${r.sync_warning}）`);
+    } else {
+      toast(`已保存并下发 ${sp.name} 规则（劫持 ${r.hijack_effective_count} 条 / 放行 ${r.bypass_effective_count} 条）`);
+    }
+    await reloadAll();
+  } catch (e) {
+    toast('保存本机规则失败：' + e.message, true);
+  }
+}
+
 async function runHijackTest() {
   const spId = document.getElementById('hj-test-speaker').value;
   const kind = document.getElementById('hj-test-kind').value;
@@ -2258,6 +2581,11 @@ function renderSpeakersCfg() {
             .map(([v,l]) => `<option value="${v}" ${(s.mode||'')===v?'selected':''}>${l}</option>`).join('')}
         </select>
       </td>
+      <td>
+        <select onchange="stateCfg.speakers[${i}].llm_profile=this.value;markDirty()">
+          ${buildLlmProfileOptionsHtml(s.llm_profile || '')}
+        </select>
+      </td>
       <td><input type="checkbox" ${s.partial_hijack!==false?'checked':''} onchange="stateCfg.speakers[${i}].partial_hijack=this.checked;markDirty()" /></td>
       <td><input type="checkbox" ${s.llm_bypass!==false?'checked':''} onchange="stateCfg.speakers[${i}].llm_bypass=this.checked;markDirty()" /></td>
       <td>
@@ -2266,11 +2594,15 @@ function renderSpeakersCfg() {
         </div>
       </td>
     </tr>
-  `).join('') || '<tr><td colspan="10" class="muted">暂无绑定音箱，可在「设备与控制」点击「扫描局域网设备」一键连接</td></tr>';
+  `).join('') || '<tr><td colspan="11" class="muted">暂无绑定音箱，可在「设备与控制」点击「扫描局域网设备」一键连接</td></tr>';
 }
 
 function addSpeakerRow() {
-  stateCfg.speakers.push({ id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '', mac: '', model: 'OH2P', ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true });
+  stateCfg.speakers.push({
+    id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '', mac: '', model: 'OH2P',
+    ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true,
+    llm_profile: '', hijack_policy: 'inherit', hijack_rules: [], bypass_policy: 'inherit', bypass_rules: []
+  });
   markDirty();
   renderSpeakersCfg();
 }
@@ -2763,11 +3095,252 @@ async function deleteOtaBuild(buildId) {
   }
 }
 
-/* Model Auto-Fetch, Dropdown Selector & Connection Test */
-const modelState = {
-  llm: { models: [], customMode: false, lastAutoSig: '', timer: null },
-  asr: { models: [], customMode: false, lastAutoSig: '', timer: null }
-};
+/* LLM Multi-Profile Management + Model Auto-Fetch, Dropdown Selector & Connection Test */
+const llmModelCache = {};
+const asrModelState = { models: [], customMode: false, lastAutoSig: '', timer: null };
+
+function getModelState(kind) {
+  if (kind === 'asr') return asrModelState;
+  const key = activeLlmSlot || 'default';
+  if (!llmModelCache[key]) {
+    llmModelCache[key] = { models: [], customMode: false, lastAutoSig: '', timer: null };
+  }
+  return llmModelCache[key];
+}
+
+function getActiveLlmObject() {
+  if (!stateCfg) return null;
+  stateCfg.llm_profiles = stateCfg.llm_profiles || [];
+  if (activeLlmSlot === 'default') return stateCfg.llm;
+  const found = stateCfg.llm_profiles.find(p => p.id === activeLlmSlot);
+  if (!found) {
+    activeLlmSlot = 'default';
+    return stateCfg.llm;
+  }
+  return found;
+}
+
+function buildLlmProfileOptionsHtml(selectedId) {
+  const globalModel = (stateCfg && stateCfg.llm && stateCfg.llm.model) || '未配置';
+  const profiles = (stateCfg && stateCfg.llm_profiles) || [];
+  const opts = [`<option value="" ${!selectedId ? 'selected' : ''}>全局默认 (${esc(globalModel)})</option>`];
+  let matched = !selectedId;
+  for (const p of profiles) {
+    const effModel = (p.model || '').trim() || globalModel;
+    const isSel = selectedId === p.id;
+    if (isSel) matched = true;
+    const dis = p.enabled === false ? ' [停用]' : '';
+    opts.push(`<option value="${esc(p.id)}" ${isSel ? 'selected' : ''}>${esc(p.name || p.id)} (${esc(effModel)})${dis}</option>`);
+  }
+  if (!matched && selectedId) {
+    opts.push(`<option value="${esc(selectedId)}" selected>${esc(selectedId)}（缺失）</option>`);
+  }
+  return opts.join('');
+}
+
+function renderLlmProfileBar() {
+  const bar = document.getElementById('llm-profile-bar');
+  if (!bar || !stateCfg) return;
+  const profiles = stateCfg.llm_profiles || [];
+  const speakers = stateCfg.speakers || [];
+  const boundSpeakers = speakers.filter(s =>
+    activeLlmSlot === 'default'
+      ? !(s.llm_profile || '').trim()
+      : (s.llm_profile || '').trim() === activeLlmSlot
+  );
+  const boundSummary = boundSpeakers.length
+    ? `当前适用音箱：${boundSpeakers.map(s => s.name || s.id).join('、')}`
+    : (activeLlmSlot === 'default' ? '未指定预设的音箱默认使用此配置' : '尚未绑定音箱，保存后可在「设备与控制」中指定');
+
+  const pills = [
+    `<button type="button" class="pill-btn ${activeLlmSlot === 'default' ? 'active' : ''}" onclick="selectLlmSlot('default')">全局默认</button>`,
+    ...profiles.map(p => {
+      const label = (p.name || '').trim() || p.id;
+      const suffix = p.enabled === false ? '（停用）' : '';
+      return `<button type="button" class="pill-btn ${activeLlmSlot === p.id ? 'active' : ''}" onclick="selectLlmSlot('${esc(p.id)}')">${esc(label)}${suffix}</button>`;
+    }),
+    `<button type="button" class="pill-btn add" onclick="addLlmProfile()">+ 新增预设</button>`
+  ].join('');
+
+  bar.innerHTML = `<div class="pill-list">${pills}</div><span class="muted" style="font-size:12px;">${esc(boundSummary)}</span>`;
+}
+
+function loadActiveLlmForm() {
+  const obj = getActiveLlmObject();
+  if (!obj) return;
+  const isProfile = activeLlmSlot !== 'default';
+  const g = stateCfg.llm;
+
+  document.getElementById('llm-profile-meta').style.display = isProfile ? 'block' : 'none';
+  if (isProfile) {
+    document.getElementById('llm-prof-name').value = obj.name || '';
+    document.getElementById('llm-prof-id').value = obj.id || '';
+  }
+
+  document.getElementById('llm-enabled').checked = isProfile ? obj.enabled !== false : !!obj.enabled;
+  document.getElementById('llm-protocol').value = obj.protocol || g.protocol || 'openai';
+  document.getElementById('llm-base-url').value = obj.base_url || '';
+  document.getElementById('llm-api-key').value = obj.api_key || '';
+  document.getElementById('llm-model').value = obj.model || '';
+  document.getElementById('llm-temp').value = obj.temperature ?? g.temperature ?? 0.5;
+  document.getElementById('llm-max-tokens').value = obj.max_tokens ?? g.max_tokens ?? 512;
+  document.getElementById('llm-timeout').value = obj.timeout_secs ?? g.timeout_secs ?? 30;
+  document.getElementById('llm-history').value = obj.max_history_turns ?? g.max_history_turns ?? 8;
+  document.getElementById('llm-idle').value = obj.session_idle_secs ?? g.session_idle_secs ?? 180;
+  document.getElementById('llm-thinking-mode').value = (obj.thinking && obj.thinking.mode) || 'auto';
+  document.getElementById('llm-thinking-budget').value = (obj.thinking && obj.thinking.budget_tokens) ?? 1024;
+  document.getElementById('llm-prompt').value = obj.system_prompt || '';
+
+  document.getElementById('llm-base-url').placeholder = isProfile
+    ? `留空继承全局默认（${g.base_url || '未配置'}）`
+    : 'https://api.openai.com/v1';
+  document.getElementById('llm-api-key').placeholder = isProfile
+    ? '同接口留空继承全局；独立接口按需填写'
+    : '填入 API Key 后自动获取模型';
+  document.getElementById('llm-model').placeholder = isProfile
+    ? `留空继承全局默认（${g.model || '未配置'}）`
+    : '自动获取或手动输入模型名';
+  document.getElementById('llm-prompt').placeholder = isProfile
+    ? '留空继承全局默认系统提示词'
+    : '';
+  document.getElementById('llm-test-result').style.display = 'none';
+
+  renderLlmProfileBar();
+  syncModelControlAfterLoad('llm');
+}
+
+function flushActiveLlmForm() {
+  const obj = getActiveLlmObject();
+  if (!obj) return;
+  const isProfile = activeLlmSlot !== 'default';
+  if (isProfile) {
+    obj.name = document.getElementById('llm-prof-name').value.trim();
+  }
+  obj.enabled = document.getElementById('llm-enabled').checked;
+  obj.protocol = document.getElementById('llm-protocol').value;
+  obj.model = document.getElementById('llm-model').value.trim();
+  obj.base_url = document.getElementById('llm-base-url').value.trim();
+  obj.api_key = document.getElementById('llm-api-key').value;
+  obj.temperature = parseFloat(document.getElementById('llm-temp').value) || 0.5;
+  obj.max_tokens = parseInt(document.getElementById('llm-max-tokens').value, 10) || 512;
+  obj.timeout_secs = parseInt(document.getElementById('llm-timeout').value, 10) || 30;
+  obj.max_history_turns = parseInt(document.getElementById('llm-history').value, 10) || 8;
+  obj.session_idle_secs = parseInt(document.getElementById('llm-idle').value, 10) || 180;
+  obj.thinking = {
+    mode: document.getElementById('llm-thinking-mode').value,
+    budget_tokens: parseInt(document.getElementById('llm-thinking-budget').value, 10) || 1024
+  };
+  obj.system_prompt = document.getElementById('llm-prompt').value;
+}
+
+function selectLlmSlot(slot) {
+  if (!stateCfg) return;
+  flushActiveLlmForm();
+  activeLlmSlot = slot || 'default';
+  loadActiveLlmForm();
+}
+
+function addLlmProfile() {
+  if (!stateCfg) return;
+  flushActiveLlmForm();
+  stateCfg.llm_profiles = stateCfg.llm_profiles || [];
+  let idx = stateCfg.llm_profiles.length + 1;
+  let id = `profile_${idx}`;
+  while (stateCfg.llm_profiles.some(p => p.id === id)) {
+    idx += 1;
+    id = `profile_${idx}`;
+  }
+  const g = stateCfg.llm || {};
+  stateCfg.llm_profiles.push({
+    id,
+    name: `预设 ${idx}`,
+    enabled: true,
+    protocol: g.protocol || 'openai',
+    base_url: '',
+    api_key: '',
+    model: '',
+    temperature: g.temperature ?? 0.5,
+    max_tokens: g.max_tokens ?? 512,
+    timeout_secs: g.timeout_secs ?? 30,
+    max_history_turns: g.max_history_turns ?? 8,
+    session_idle_secs: g.session_idle_secs ?? 180,
+    thinking: g.thinking ? { ...g.thinking } : { mode: 'auto', budget_tokens: 1024 },
+    system_prompt: ''
+  });
+  activeLlmSlot = id;
+  markDirty();
+  loadActiveLlmForm();
+  renderSpeakersCfg();
+  setTimeout(() => {
+    const el = document.getElementById('llm-prof-name');
+    if (el) { el.focus(); el.select(); }
+  }, 30);
+}
+
+function onLlmEnabledChange() {
+  const obj = getActiveLlmObject();
+  if (obj) obj.enabled = document.getElementById('llm-enabled').checked;
+  markDirty();
+  renderLlmProfileBar();
+}
+
+function onActiveProfileNameInput() {
+  const obj = getActiveLlmObject();
+  if (!obj || activeLlmSlot === 'default') return;
+  obj.name = document.getElementById('llm-prof-name').value.trim();
+  markDirty();
+  renderLlmProfileBar();
+  renderSpeakersCfg();
+}
+
+function onActiveProfileIdChange() {
+  const obj = getActiveLlmObject();
+  if (!obj || activeLlmSlot === 'default') return;
+  const raw = document.getElementById('llm-prof-id').value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  const nextId = raw.replace(/^_+|_+$/g, '');
+  if (!nextId || nextId === 'default') {
+    toast('预设 ID 不能为空且不能为 default', true);
+    document.getElementById('llm-prof-id').value = obj.id;
+    return;
+  }
+  if (nextId !== obj.id && (stateCfg.llm_profiles || []).some(p => p.id === nextId)) {
+    toast(`预设 ID「${nextId}」已存在`, true);
+    document.getElementById('llm-prof-id').value = obj.id;
+    return;
+  }
+  const oldId = obj.id;
+  obj.id = nextId;
+  activeLlmSlot = nextId;
+  if (llmModelCache[oldId]) {
+    llmModelCache[nextId] = llmModelCache[oldId];
+    delete llmModelCache[oldId];
+  }
+  (stateCfg.speakers || []).forEach(s => {
+    if (s.llm_profile === oldId) s.llm_profile = nextId;
+  });
+  document.getElementById('llm-prof-id').value = nextId;
+  markDirty();
+  renderLlmProfileBar();
+  renderSpeakersCfg();
+}
+
+function deleteActiveLlmProfile() {
+  if (!stateCfg || activeLlmSlot === 'default') return;
+  const idx = (stateCfg.llm_profiles || []).findIndex(p => p.id === activeLlmSlot);
+  if (idx < 0) return;
+  const prof = stateCfg.llm_profiles[idx];
+  if (!confirm(`确认删除 AI 预设「${prof.name || prof.id}」？已绑定此预设的音箱将自动恢复使用全局默认。`)) return;
+  stateCfg.llm_profiles.splice(idx, 1);
+  delete llmModelCache[prof.id];
+  (stateCfg.speakers || []).forEach(s => {
+    if (s.llm_profile === prof.id) s.llm_profile = '';
+  });
+  activeLlmSlot = 'default';
+  markDirty();
+  loadActiveLlmForm();
+  renderSpeakersCfg();
+  renderDashboard();
+}
 
 function isPlaceholderApiKey(key) {
   const k = (key || '').trim();
@@ -2783,16 +3356,24 @@ function isLocalEndpointUrl(url) {
 
 function getProviderCreds(kind) {
   if (kind === 'llm') {
-    return {
-      protocol: document.getElementById('llm-protocol').value || 'openai',
-      baseUrl: document.getElementById('llm-base-url').value.trim(),
-      apiKey: document.getElementById('llm-api-key').value.trim()
-    };
+    const protocol = document.getElementById('llm-protocol').value || 'openai';
+    const rawUrl = document.getElementById('llm-base-url').value.trim();
+    const rawKey = document.getElementById('llm-api-key').value.trim();
+    if (activeLlmSlot !== 'default' && stateCfg && stateCfg.llm) {
+      const gUrl = (stateCfg.llm.base_url || '').trim();
+      const gKey = (stateCfg.llm.api_key || '').trim();
+      const baseUrl = rawUrl || gUrl;
+      const sameUrl = !rawUrl || (gUrl && rawUrl.replace(/\/+$/, '') === gUrl.replace(/\/+$/, ''));
+      const apiKey = rawKey || (sameUrl ? gKey : '');
+      return { protocol, baseUrl, apiKey, profileId: activeLlmSlot };
+    }
+    return { protocol, baseUrl: rawUrl, apiKey: rawKey, profileId: '' };
   }
   return {
     protocol: 'openai',
     baseUrl: document.getElementById('asr-base-url').value.trim(),
-    apiKey: document.getElementById('asr-api-key').value.trim()
+    apiKey: document.getElementById('asr-api-key').value.trim(),
+    profileId: ''
   };
 }
 
@@ -2804,14 +3385,17 @@ function onLlmProtocolChange() {
   const proto = document.getElementById('llm-protocol').value;
   const urlEl = document.getElementById('llm-base-url');
   const curUrl = urlEl.value.trim();
-  if (proto === 'anthropic' && (!curUrl || curUrl === 'https://api.openai.com/v1')) {
-    urlEl.value = 'https://api.anthropic.com/v1';
-  } else if (proto === 'openai' && (!curUrl || curUrl === 'https://api.anthropic.com/v1')) {
-    urlEl.value = 'https://api.openai.com/v1';
+  if (activeLlmSlot === 'default') {
+    if (proto === 'anthropic' && (!curUrl || curUrl === 'https://api.openai.com/v1')) {
+      urlEl.value = 'https://api.anthropic.com/v1';
+    } else if (proto === 'openai' && (!curUrl || curUrl === 'https://api.anthropic.com/v1')) {
+      urlEl.value = 'https://api.openai.com/v1';
+    }
   }
-  modelState.llm.models = [];
-  modelState.llm.customMode = false;
-  modelState.llm.lastAutoSig = '';
+  const st = getModelState('llm');
+  st.models = [];
+  st.customMode = false;
+  st.lastAutoSig = '';
   renderModelControl('llm');
   document.getElementById('llm-model-hint').textContent = '';
   markDirty();
@@ -2819,7 +3403,7 @@ function onLlmProtocolChange() {
 }
 
 function syncModelControlAfterLoad(kind) {
-  const st = modelState[kind];
+  const st = getModelState(kind);
   const creds = getProviderCreds(kind);
   const sig = credsSignature(creds);
   if (st.models.length > 0 && st.lastAutoSig === sig) {
@@ -2841,7 +3425,7 @@ function canAutoFetch(creds) {
 }
 
 function scheduleAutoFetchModels(kind) {
-  const st = modelState[kind];
+  const st = getModelState(kind);
   clearTimeout(st.timer);
   const creds = getProviderCreds(kind);
   if (!canAutoFetch(creds)) return;
@@ -2853,7 +3437,8 @@ function scheduleAutoFetchModels(kind) {
 }
 
 async function fetchProviderModels(kind, silent = false) {
-  const st = modelState[kind];
+  const slotSnapshot = kind === 'llm' ? activeLlmSlot : 'asr';
+  const st = getModelState(kind);
   const creds = getProviderCreds(kind);
   const btn = document.getElementById(`btn-${kind}-fetch`);
   const hint = document.getElementById(`${kind}-model-hint`);
@@ -2873,19 +3458,28 @@ async function fetchProviderModels(kind, silent = false) {
   try {
     const endpoint = kind === 'llm' ? '/api/llm/models' : '/api/asr/models';
     const payload = kind === 'llm'
-      ? { protocol: creds.protocol, base_url: creds.baseUrl, api_key: creds.apiKey }
+      ? {
+          profile_id: creds.profileId || undefined,
+          protocol: creds.protocol,
+          base_url: creds.baseUrl,
+          api_key: creds.apiKey
+        }
       : { base_url: creds.baseUrl, api_key: creds.apiKey };
     const r = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
     const models = r.models || [];
     st.models = models;
+    if (kind === 'llm' && activeLlmSlot !== slotSnapshot) {
+      return;
+    }
 
     const inputEl = document.getElementById(`${kind}-model`);
     const curVal = inputEl.value.trim();
+    const isProfileSlot = kind === 'llm' && activeLlmSlot !== 'default';
     const defaultPlaceholders = kind === 'llm' ? ['gpt-4o-mini', ''] : ['whisper-1', ''];
 
     if (models.length === 1) {
       st.customMode = true;
-      if (curVal !== models[0].id) {
+      if ((!isProfileSlot || !silent) && curVal !== models[0].id) {
         inputEl.value = models[0].id;
         markDirty();
       }
@@ -2895,7 +3489,7 @@ async function fetchProviderModels(kind, silent = false) {
     } else if (models.length > 1) {
       st.customMode = false;
       const hasCurrent = curVal && models.some(m => m.id === curVal);
-      if (!hasCurrent && defaultPlaceholders.includes(curVal)) {
+      if (!isProfileSlot && !hasCurrent && defaultPlaceholders.includes(curVal)) {
         inputEl.value = models[0].id;
         markDirty();
       }
@@ -2909,6 +3503,7 @@ async function fetchProviderModels(kind, silent = false) {
       if (!silent) toast('未返回模型列表，请手动输入', true);
     }
   } catch (e) {
+    if (kind === 'llm' && activeLlmSlot !== slotSnapshot) return;
     if (silent) {
       hint.textContent = '自动获取未成功，可点击「获取」重试或直接手动输入';
     } else {
@@ -2923,14 +3518,19 @@ async function fetchProviderModels(kind, silent = false) {
 }
 
 function renderModelControl(kind) {
-  const st = modelState[kind];
+  const st = getModelState(kind);
   const inputEl = document.getElementById(`${kind}-model`);
   const selectEl = document.getElementById(`${kind}-model-select`);
   const modeBtn = document.getElementById(`btn-${kind}-model-mode`);
   const curVal = inputEl.value.trim();
 
   if (st.models.length > 1 && !st.customMode) {
+    const isProfileSlot = kind === 'llm' && activeLlmSlot !== 'default';
     const opts = [];
+    if (isProfileSlot) {
+      const gm = (stateCfg && stateCfg.llm && stateCfg.llm.model) || '未配置';
+      opts.push(`<option value="">继承全局默认（${esc(gm)}）</option>`);
+    }
     const hasCurrent = curVal && st.models.some(m => m.id === curVal);
     if (curVal && !hasCurrent) {
       opts.push(`<option value="${esc(curVal)}">${esc(curVal)}（当前配置）</option>`);
@@ -2941,7 +3541,7 @@ function renderModelControl(kind) {
     }
     opts.push('<option value="__custom__">手动输入其他模型...</option>');
     selectEl.innerHTML = opts.join('');
-    selectEl.value = curVal || st.models[0].id;
+    selectEl.value = isProfileSlot ? curVal : (curVal || st.models[0].id);
     inputEl.value = selectEl.value;
     inputEl.style.display = 'none';
     selectEl.style.display = '';
@@ -2954,7 +3554,7 @@ function renderModelControl(kind) {
 }
 
 function onModelSelectChange(kind) {
-  const st = modelState[kind];
+  const st = getModelState(kind);
   const inputEl = document.getElementById(`${kind}-model`);
   const selectEl = document.getElementById(`${kind}-model-select`);
   if (selectEl.value === '__custom__') {
@@ -2968,7 +3568,7 @@ function onModelSelectChange(kind) {
 }
 
 function toggleModelInputMode(kind) {
-  const st = modelState[kind];
+  const st = getModelState(kind);
   if (st.models.length <= 1) return;
   st.customMode = !st.customMode;
   renderModelControl(kind);
@@ -2977,11 +3577,10 @@ function toggleModelInputMode(kind) {
 async function testLlmConnection() {
   const btn = document.getElementById('btn-llm-test');
   const box = document.getElementById('llm-test-result');
-  const protocol = document.getElementById('llm-protocol').value;
-  const base_url = document.getElementById('llm-base-url').value.trim();
-  const api_key = document.getElementById('llm-api-key').value;
-  const model = document.getElementById('llm-model').value.trim();
-  if (!base_url) return toast('请先填写 Base URL', true);
+  const creds = getProviderCreds('llm');
+  const rawModel = document.getElementById('llm-model').value.trim();
+  const model = rawModel || (activeLlmSlot !== 'default' && stateCfg && stateCfg.llm ? (stateCfg.llm.model || '').trim() : '');
+  if (!creds.baseUrl) return toast('请先填写 Base URL', true);
   if (!model) return toast('请先获取或填写模型名称', true);
 
   btn.disabled = true;
@@ -2992,9 +3591,10 @@ async function testLlmConnection() {
     const r = await api('/api/llm/test', {
       method: 'POST',
       body: JSON.stringify({
-        protocol,
-        base_url,
-        api_key,
+        profile_id: creds.profileId || undefined,
+        protocol: creds.protocol,
+        base_url: creds.baseUrl,
+        api_key: creds.apiKey,
         model,
         temperature: parseFloat(document.getElementById('llm-temp').value) || 0.5,
         max_tokens: parseInt(document.getElementById('llm-max-tokens').value, 10) || 512,

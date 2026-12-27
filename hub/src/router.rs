@@ -453,8 +453,13 @@ impl VoiceRouter {
         match chat_res {
             Ok(reply) => {
                 if !reply.text.is_empty() {
-                    let event_text = if cfg.llm.enabled && !cfg.llm.model.trim().is_empty() {
-                        format!("[{}] {}", cfg.llm.model.trim(), reply.text)
+                    let event_text = if !reply.model.trim().is_empty() {
+                        match reply.profile_name.as_deref().filter(|s| !s.is_empty()) {
+                            Some(pname) => {
+                                format!("[{pname} · {}] {}", reply.model.trim(), reply.text)
+                            }
+                            None => format!("[{}] {}", reply.model.trim(), reply.text),
+                        }
                     } else {
                         reply.text.clone()
                     };
@@ -673,14 +678,8 @@ fn resolve_speaker(cfg: &AppConfig, source_ip: &str) -> SpeakerConfig {
         .unwrap_or_else(|| SpeakerConfig {
             id: source_ip.replace('.', "_"),
             name: format!("音箱({source_ip})"),
-            room: String::new(),
             ip: source_ip.to_string(),
-            mac: String::new(),
-            model: String::new(),
-            ctrl_port: 19527,
-            mode: String::new(),
-            partial_hijack: true,
-            llm_bypass: true,
+            ..Default::default()
         })
 }
 
