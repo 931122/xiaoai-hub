@@ -39,7 +39,7 @@ log_user 1
 set pass $env(SSH_PASS)
 set ip $env(SPEAKER_IP)
 set dir $env(AIRPLAY_DIR)
-spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $dir/shairport-sync root@$ip:/data/xiaoai/shairport-sync
+spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $dir/shairport-sync root@$ip:/data/xiaoai/shairport-sync.new
 expect {
   "password:" { send "$pass\r"; exp_continue }
   eof
@@ -60,7 +60,8 @@ set apname $env(AIRPLAY_NAME)
 regsub -all {'} $apname {'\''} safe_apname
 set script "APNAME='$safe_apname'\n"
 append script {
-chmod +x /data/xiaoai/shairport-sync
+chmod +x /data/xiaoai/shairport-sync.new
+mv -f /data/xiaoai/shairport-sync.new /data/xiaoai/shairport-sync
 if [ ! -f /data/xiaoai/shairport-sync.conf ]; then
   mv /tmp/shairport-sync.conf.new /data/xiaoai/shairport-sync.conf
 else

@@ -436,13 +436,28 @@ impl OtaManager {
         }
 
         let bin_path = self.save_uploaded_bin(cfg, filename, bytes).await?;
-        let info = self.repack_bin_file(cfg, &bin_path, None).await?;
-        let rootfs_path = self
-            .resolve_work_dir(cfg)
-            .join("builds")
-            .join(&info.id)
-            .join("root-patched.squashfs");
-        Ok((info, rootfs_path))
+        self.set_job_stage(
+            "repacking",
+            &format!("收到音箱 OTA 升级包 {filename}，正在自动打补丁重打包..."),
+        )
+        .await;
+        let res = self.repack_bin_file(cfg, &bin_path, None).await;
+        match res {
+            Ok(info) => {
+                self.finish_job(Ok(info.clone())).await;
+                let rootfs_path = self
+                    .resolve_work_dir(cfg)
+                    .join("builds")
+                    .join(&info.id)
+                    .join("root-patched.squashfs");
+                Ok((info, rootfs_path))
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.finish_job(Err(anyhow!("{msg}"))).await;
+                Err(err)
+            }
+        }
     }
 
     async fn find_cached_by_source_sha(

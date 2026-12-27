@@ -49,12 +49,22 @@ set ip $env(SPEAKER_IP)
 set spdir $env(SPEAKER_DIR)
 set hdir $env(HOOK_DIR)
 set apdir $env(AIRPLAY_DIR)
-spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $spdir/init.sh root@$ip:/data/init.sh
+spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $spdir/init.sh root@$ip:/data/init.sh.new
 expect {
   "password:" { send "$pass\r"; exp_continue }
   eof
 }
-spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $hdir/libxiaoai_bridge.so $hdir/libir_fix.so $apdir/shairport-sync root@$ip:/data/xiaoai/
+spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $hdir/libxiaoai_bridge.so root@$ip:/data/xiaoai/libxiaoai_bridge.so.new
+expect {
+  "password:" { send "$pass\r"; exp_continue }
+  eof
+}
+spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $hdir/libir_fix.so root@$ip:/data/xiaoai/libir_fix.so.new
+expect {
+  "password:" { send "$pass\r"; exp_continue }
+  eof
+}
+spawn scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa $apdir/shairport-sync root@$ip:/data/xiaoai/shairport-sync.new
 expect {
   "password:" { send "$pass\r"; exp_continue }
   eof
@@ -75,7 +85,12 @@ set apname $env(AIRPLAY_NAME)
 regsub -all {'} $apname {'\''} safe_apname
 set script "APNAME='$safe_apname'\n"
 append script {
-chmod +x /data/init.sh /data/xiaoai/shairport-sync
+# Atomic same-FS rename so live mmap'd .so inodes are never overwritten in place.
+chmod +x /data/init.sh.new /data/xiaoai/libxiaoai_bridge.so.new /data/xiaoai/libir_fix.so.new /data/xiaoai/shairport-sync.new
+mv -f /data/init.sh.new /data/init.sh
+mv -f /data/xiaoai/libxiaoai_bridge.so.new /data/xiaoai/libxiaoai_bridge.so
+mv -f /data/xiaoai/libir_fix.so.new /data/xiaoai/libir_fix.so
+mv -f /data/xiaoai/shairport-sync.new /data/xiaoai/shairport-sync
 if [ ! -f /data/xiaoai/shairport-sync.conf ]; then
   mv /tmp/shairport-sync.conf.new /data/xiaoai/shairport-sync.conf
 else

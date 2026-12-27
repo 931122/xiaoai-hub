@@ -470,8 +470,43 @@ async fn api_put_config(
             );
         }
     };
+    let old_admin_token = state.config.read().await.server.admin_token.clone();
     *state.config.write().await = new_cfg.clone();
     sync_runtime_with_config(&new_cfg, &state.music, &state.mcp, &state.speaker_client).await;
+    if old_admin_token != new_cfg.server.admin_token {
+        for sp in &new_cfg.speakers {
+            if sp.ip.trim().is_empty() {
+                continue;
+            }
+            if let Ok(st) = state
+                .speaker_client
+                .send_cmd_with_timeout(
+                    &sp.ip,
+                    sp.ctrl_port,
+                    &new_cfg.server.bridge_token,
+                    "STATUS",
+                    std::time::Duration::from_secs(2),
+                    1,
+                )
+                .await
+            {
+                if parse_status_fields(&st).ota_hook == Some(true) {
+                    let hub_base = new_cfg.effective_http_base_url(Some(&sp.ip));
+                    let _ = state
+                        .speaker_client
+                        .set_ota_hook(
+                            &sp.ip,
+                            sp.ctrl_port,
+                            &new_cfg.server.bridge_token,
+                            true,
+                            &hub_base,
+                            &new_cfg.server.admin_token,
+                        )
+                        .await;
+                }
+            }
+        }
+    }
     let local_tracks = state.music.local_track_count().await;
     let effective_hijack_count = new_cfg.effective_hijack_rules().len();
     let mcp_tools: Vec<serde_json::Value> = state
@@ -1590,20 +1625,39 @@ async fn api_set_mode(
             Json(json!({"ok": false, "error": "invalid mode; use native | llm (text) | llm_audio (audio)"})),
         );
     };
-    let cfg = state.config.read().await;
-    let Some(sp) = cfg.find_speaker_by_id(&id).cloned() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"ok": false, "error": "speaker not found"})),
-        );
+    let (cfg, sp) = {
+        let mut guard = state.config.write().await;
+        let Some(sp_mut) = guard.speakers.iter_mut().find(|s| s.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"ok": false, "error": "speaker not found"})),
+            );
+        };
+        sp_mut.mode = mode.to_string();
+        let sp_clone = sp_mut.clone();
+        (guard.clone(), sp_clone)
     };
-    let token = cfg.server.bridge_token.clone();
-    drop(cfg);
-    match state.speaker_client.mode(&sp.ip, sp.ctrl_port, &token, mode).await {
-        Ok(reply) => (
-            StatusCode::OK,
-            Json(json!({"ok": true, "mode": mode, "reply": reply})),
-        ),
+    match state
+        .speaker_client
+        .mode(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, mode)
+        .await
+    {
+        Ok(reply) => {
+            state
+                .suppress_reload_until_ms
+                .store(now_millis() + 2000, Ordering::Relaxed);
+            if let Err(err) = cfg.save_atomic(&state.config_path) {
+                warn!(speaker = %sp.id, "failed to persist speaker mode: {err:#}");
+            }
+            state
+                .events
+                .push(&sp.id, "MODE", format!("模式切换为 {mode}"))
+                .await;
+            (
+                StatusCode::OK,
+                Json(json!({"ok": true, "mode": mode, "reply": reply})),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({"ok": false, "error": e.to_string()})),
