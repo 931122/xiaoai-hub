@@ -56,10 +56,13 @@ impl WebSearchService {
             .send()
             .await?;
         let status = resp.status();
-        let data: Value = resp.json().await?;
+        let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            bail!("Tavily HTTP {status}: {data}");
+            let snippet: String = text.chars().take(240).collect();
+            bail!("Tavily HTTP {status}: {snippet}");
         }
+        let data: Value = serde_json::from_str(&text)
+            .map_err(|e| anyhow::anyhow!("Tavily 返回非 JSON ({status}): {e}"))?;
 
         let results: Vec<Value> = data
             .get("results")
@@ -83,5 +86,52 @@ impl WebSearchService {
             "answer": data.get("answer"),
             "results": results
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn mock_tavily_search_and_error_handling_work() {
+        let app = Router::new().route(
+            "/search",
+            post(|Json(req): Json<Value>| async move {
+                assert_eq!(req["api_key"], "tvly-test");
+                assert_eq!(req["query"], "Rust 2026");
+                Json(json!({
+                    "answer": "Rust is fast.",
+                    "results": [
+                        {"title": "Rust Lang", "url": "https://rust-lang.org", "content": "Systems programming language."}
+                    ]
+                }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = WebSearchService::new(Client::new());
+        let cfg = WebSearchConfig {
+            enabled: true,
+            tavily_url: format!("http://{addr}/search"),
+            api_key: "tvly-test".into(),
+            max_results: 3,
+            search_depth: "basic".into(),
+            timeout_secs: 5,
+        };
+        let out = svc
+            .search(&cfg, "Rust 2026", Some("news"), Some("week"), None)
+            .await
+            .unwrap();
+        assert_eq!(out["answer"], "Rust is fast.");
+        assert_eq!(out["results"][0]["title"], "Rust Lang");
+        srv.abort();
     }
 }

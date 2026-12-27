@@ -737,25 +737,36 @@ static void exec_abort_output(void) {
 static int exec_duck(int pct) {
     if (pct < 5) pct = 5;
     if (pct > 100) pct = 100;
+    int cur = -1;
     char out[512];
     char *get_argv[] = {"amixer", "sget", "mysoftvol", NULL};
     if (run_execv_capture(get_argv, out, sizeof(out)) == 0) {
         char *lb = strchr(out, '[');
         if (lb) {
-            int cur = atoi(lb + 1);
-            if (cur > 0 && cur <= 100 && access(DUCK_VOL_FILE, F_OK) != 0) {
-                char buf[16];
-                int fd = open(DUCK_VOL_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd >= 0) {
-                    int n = snprintf(buf, sizeof(buf), "%d\n", cur);
-                    write(fd, buf, (size_t)n);
-                    close(fd);
+            int parsed = atoi(lb + 1);
+            if (parsed > 0 && parsed <= 100) {
+                cur = parsed;
+                if (access(DUCK_VOL_FILE, F_OK) != 0) {
+                    char buf[16];
+                    int fd = open(DUCK_VOL_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (fd >= 0) {
+                        int n = snprintf(buf, sizeof(buf), "%d\n", cur);
+                        write(fd, buf, (size_t)n);
+                        close(fd);
+                    }
                 }
             }
         }
     }
+    int target_pct = pct;
+    if (cur > 0) {
+        /* Treat pct as relative ratio of current volume, never louder than cur */
+        target_pct = (cur * pct) / 100;
+        if (target_pct < 5) target_pct = (cur < 5) ? cur : 5;
+        if (target_pct > cur) target_pct = cur;
+    }
     char target[16];
-    snprintf(target, sizeof(target), "%d%%", pct);
+    snprintf(target, sizeof(target), "%d%%", target_pct);
     char *set_argv[] = {"amixer", "sset", "mysoftvol", target, NULL};
     return spawn_execv_detached(set_argv);
 }

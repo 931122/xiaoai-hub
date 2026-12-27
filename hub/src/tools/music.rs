@@ -269,6 +269,28 @@ impl MusicManager {
         }
     }
 
+    async fn unduck_if_needed(&self, cfg: &AppConfig, speaker: &SpeakerConfig) {
+        let was_ducked = {
+            let mut qs = self.queues.write().await;
+            qs.get_mut(&speaker.id)
+                .map(|q| {
+                    if q.interruption == Some(InterruptionAction::Duck) {
+                        q.interruption = None;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false)
+        };
+        if was_ducked {
+            let _ = self
+                .speaker_client
+                .unduck(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token)
+                .await;
+        }
+    }
+
     pub async fn search_tracks(
         &self,
         cfg: &AppConfig,
@@ -385,6 +407,7 @@ impl MusicManager {
                 .await
                 .ok_or_else(|| anyhow!("未找到 song_id 为「{sid}」的歌曲"))?;
             let url = self.track_stream_url(cfg, &track, Some(&speaker.ip)).await?;
+            self.unduck_if_needed(cfg, speaker).await;
             self.speaker_client
                 .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
                 .await?;
@@ -425,6 +448,7 @@ impl MusicManager {
         }
         let first = tracks.remove(0);
         let url = self.track_stream_url(cfg, &first, Some(&speaker.ip)).await?;
+        self.unduck_if_needed(cfg, speaker).await;
         self.speaker_client
             .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
             .await?;
@@ -505,6 +529,7 @@ impl MusicManager {
         let mut pool = self.collect_random_pool(cfg, count.clamp(1, 30)).await?;
         let first = pool.remove(0);
         let url = self.track_stream_url(cfg, &first, Some(&speaker.ip)).await?;
+        self.unduck_if_needed(cfg, speaker).await;
         self.speaker_client
             .play_url(&speaker.ip, speaker.ctrl_port, &cfg.server.bridge_token, &url)
             .await?;
@@ -767,7 +792,8 @@ impl MusicManager {
         if !cfg.enabled || cfg.api_base_url.trim().is_empty() {
             bail!("未启用网易云音乐 API");
         }
-        self.netease_get(cfg, "/captcha/sent", &[("phone", cfg.phone.clone())])
+        let phone = netease_phone_or_account(cfg)?;
+        self.netease_get(cfg, "/captcha/sent", &[("phone", phone)])
             .await
     }
 
@@ -775,18 +801,19 @@ impl MusicManager {
         if !cfg.enabled || cfg.api_base_url.trim().is_empty() {
             bail!("未启用网易云音乐 API");
         }
+        let phone = netease_phone_or_account(cfg)?;
         let _ = self
             .netease_get(
                 cfg,
                 "/captcha/verify",
-                &[("phone", cfg.phone.clone()), ("captcha", code.to_string())],
+                &[("phone", phone.clone()), ("captcha", code.trim().to_string())],
             )
             .await?;
         let data = self
             .netease_get(
                 cfg,
                 "/login/cellphone",
-                &[("phone", cfg.phone.clone()), ("captcha", code.to_string())],
+                &[("phone", phone), ("captcha", code.trim().to_string())],
             )
             .await?;
         let mut new_cookie = None;
@@ -890,6 +917,7 @@ impl MusicManager {
             .error_for_status()?
             .json()
             .await?;
+        check_subsonic_error(&resp)?;
         let songs = resp
             .pointer("/subsonic-response/searchResult3/song")
             .and_then(Value::as_array)
@@ -917,6 +945,7 @@ impl MusicManager {
             .error_for_status()?
             .json()
             .await?;
+        check_subsonic_error(&resp)?;
         let songs = resp
             .pointer("/subsonic-response/randomSongs/song")
             .and_then(Value::as_array)
@@ -996,10 +1025,50 @@ impl MusicManager {
             .get(url)
             .timeout(Duration::from_secs(cfg.timeout_secs.max(5)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(resp.json().await?)
+            .await?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let snippet: String = body.chars().take(200).collect();
+            bail!("网易云 API HTTP {status}: {snippet}");
+        }
+        let v: Value = serde_json::from_str(&body)
+            .map_err(|e| anyhow!("网易云 API 返回非 JSON: {e}"))?;
+        if let Some(code) = v.get("code").and_then(Value::as_i64) {
+            if code != 200 {
+                let msg = v
+                    .get("message")
+                    .or_else(|| v.get("msg"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("请求失败");
+                bail!("网易云 API 错误 (code={code}): {msg}");
+            }
+        }
+        Ok(v)
     }
+}
+
+fn netease_phone_or_account(cfg: &NeteaseConfig) -> anyhow::Result<String> {
+    let p = if !cfg.phone.trim().is_empty() {
+        cfg.phone.trim()
+    } else {
+        cfg.account.trim()
+    };
+    if p.is_empty() {
+        bail!("请先填写网易云手机号");
+    }
+    Ok(p.to_string())
+}
+
+fn check_subsonic_error(resp: &Value) -> anyhow::Result<()> {
+    if resp.pointer("/subsonic-response/status").and_then(Value::as_str) == Some("failed") {
+        let msg = resp
+            .pointer("/subsonic-response/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("Subsonic API error");
+        bail!("Navidrome 错误: {msg}");
+    }
+    Ok(())
 }
 
 fn interruption_mode(raw: &str) -> InterruptionAction {
@@ -1133,5 +1202,74 @@ mod tests {
             split_music_items("nav_101; ne_202\n"),
             vec!["nav_101", "ne_202"]
         );
+    }
+
+    #[tokio::test]
+    async fn mock_navidrome_and_netease_apis_work() {
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use tokio::net::TcpListener;
+
+        let app = Router::new()
+            .route(
+                "/rest/search3.view",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "searchResult3": {
+                                "song": [{"id": "s1", "title": "晴天", "artist": "周杰伦"}]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/cloudsearch",
+                get(|| async {
+                    Json(json!({
+                        "code": 200,
+                        "result": {
+                            "songs": [{"id": 186016, "name": "晴天", "ar": [{"name": "周杰伦"}]}]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/captcha/verify",
+                get(|| async {
+                    Json(json!({ "code": 503, "message": "验证码错误" }))
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mgr = MusicManager::new(Client::new(), SpeakerClient::new());
+        let nav_cfg = NavidromeConfig {
+            enabled: true,
+            base_url: format!("http://{addr}"),
+            username: "u".into(),
+            password: "p".into(),
+        };
+        let nav_tracks = mgr.search_navidrome(&nav_cfg, "晴天", 5).await.unwrap();
+        assert_eq!(nav_tracks.len(), 1);
+        assert_eq!(nav_tracks[0].id, "nav_s1");
+
+        let ne_cfg = NeteaseConfig {
+            enabled: true,
+            api_base_url: format!("http://{addr}"),
+            phone: "13800138000".into(),
+            ..NeteaseConfig::default()
+        };
+        let ne_tracks = mgr.search_netease(&ne_cfg, "晴天", 5).await.unwrap();
+        assert_eq!(ne_tracks.len(), 1);
+        assert_eq!(ne_tracks[0].id, "ne_186016");
+
+        let err = mgr.netease_submit_code(&ne_cfg, "0000").await.unwrap_err().to_string();
+        assert!(err.contains("503") && err.contains("验证码错误"));
+        srv.abort();
     }
 }

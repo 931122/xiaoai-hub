@@ -92,9 +92,10 @@ impl ConnectedServer {
                     .post(url)
                     .header("Accept", "application/json, text/event-stream")
                     .header("Content-Type", "application/json")
+                    .header("MCP-Protocol-Version", "2025-03-26")
                     .timeout(*to);
                 if !token.trim().is_empty() {
-                    req = req.bearer_auth(token);
+                    req = req.bearer_auth(token.trim());
                 }
                 if let Some(sid) = session_id.lock().await.as_deref() {
                     req = req.header("Mcp-Session-Id", sid);
@@ -139,14 +140,22 @@ impl ConnectedServer {
                     .post(url)
                     .header("Accept", "application/json, text/event-stream")
                     .header("Content-Type", "application/json")
+                    .header("MCP-Protocol-Version", "2025-03-26")
                     .timeout(*to);
                 if !token.trim().is_empty() {
-                    req = req.bearer_auth(token);
+                    req = req.bearer_auth(token.trim());
                 }
-                if let Some(sid) = session_id.lock().await.as_deref() {
-                    req = req.header("Mcp-Session-Id", sid);
-                }
-                let resp = req.json(&payload).send().await?.error_for_status()?;
+                let had_session = {
+                    let guard = session_id.lock().await;
+                    if let Some(sid) = guard.as_deref() {
+                        req = req.header("Mcp-Session-Id", sid);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                let resp = req.json(&payload).send().await?;
+                let status = resp.status();
                 if let Some(sid) = resp
                     .headers()
                     .get("mcp-session-id")
@@ -154,7 +163,18 @@ impl ConnectedServer {
                 {
                     *session_id.lock().await = Some(sid.to_string());
                 }
-                let body = resp.text().await?;
+                let body = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    if had_session
+                        && method != "initialize"
+                        && matches!(status.as_u16(), 400 | 401 | 404)
+                    {
+                        *session_id.lock().await = None;
+                        bail!("MCP_SESSION_EXPIRED ({status})");
+                    }
+                    let snippet: String = body.chars().take(200).collect();
+                    bail!("MCP HTTP {status}: {snippet}");
+                }
                 parse_json_or_sse(&body)
             }
             ServerTransport::LegacySse {
@@ -278,17 +298,32 @@ impl McpManager {
             .cloned()
             .ok_or_else(|| anyhow!("MCP server disconnected: {}", reg.server_name))?;
 
-        let result = srv
-            .call_rpc(
-                &self.http,
-                "tools/call",
-                json!({
-                    "name": reg.remote_name,
-                    "arguments": args
-                }),
-            )
-            .await?;
-        Ok(result.to_string())
+        let params = json!({
+            "name": reg.remote_name,
+            "arguments": args
+        });
+        let result = match srv.call_rpc(&self.http, "tools/call", params.clone()).await {
+            Ok(v) => v,
+            Err(err) if err.to_string().contains("MCP_SESSION_EXPIRED") => {
+                warn!(server = %reg.server_name, "MCP session expired; re-initializing and retrying");
+                let _ = srv
+                    .call_rpc(
+                        &self.http,
+                        "initialize",
+                        json!({
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": { "name": "xiaoai-hub", "version": "0.1.0" }
+                        }),
+                    )
+                    .await?;
+                srv.send_notification(&self.http, "notifications/initialized", json!({}))
+                    .await;
+                srv.call_rpc(&self.http, "tools/call", params).await?
+            }
+            Err(err) => return Err(err),
+        };
+        Ok(format_mcp_tool_result(&result))
     }
 }
 
@@ -480,10 +515,26 @@ fn parse_json_or_sse(body: &str) -> anyhow::Result<Value> {
             }
         }
     }
-    Err(anyhow!(
-        "unexpected MCP response: {}",
-        &trimmed[..trimmed.len().min(200)]
-    ))
+    let snippet: String = trimmed.chars().take(200).collect();
+    Err(anyhow!("unexpected MCP response: {snippet}"))
+}
+
+fn format_mcp_tool_result(result: &Value) -> String {
+    if let Some(blocks) = result.get("content").and_then(Value::as_array) {
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect();
+        if !texts.is_empty() && texts.len() == blocks.len() {
+            let joined = texts.join("\n");
+            if result.get("isError").and_then(Value::as_bool) == Some(true) {
+                return format!("ERROR: {joined}");
+            }
+            return joined;
+        }
+    }
+    result.to_string()
 }
 
 fn unwrap_jsonrpc(v: Value) -> anyhow::Result<Value> {
@@ -496,11 +547,112 @@ fn unwrap_jsonrpc(v: Value) -> anyhow::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use tokio::net::TcpListener;
 
     #[test]
     fn sanitizes_mcp_tool_names() {
         assert_eq!(sanitize_tool_identifier("ha.light/turn_on"), "ha_light_turn_on");
         assert_eq!(sanitize_tool_identifier("weather-3d"), "weather-3d");
         assert_eq!(sanitize_tool_identifier("///"), "mcp_tool");
+    }
+
+    #[tokio::test]
+    async fn mock_mcp_streamable_http_discover_call_and_session_recovery_work() {
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let call_count = Arc::new(AtomicUsize::new(0));
+        let ic = init_count.clone();
+        let cc = call_count.clone();
+
+        let app = Router::new().route(
+            "/api/mcp",
+            post(move |headers: HeaderMap, Json(req): Json<Value>| {
+                let ic = ic.clone();
+                let cc = cc.clone();
+                async move {
+                    let id = req.get("id").cloned().unwrap_or(Value::Null);
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    match method {
+                        "initialize" => {
+                            let n = ic.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut resp = Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "protocolVersion": "2025-03-26", "capabilities": {} }
+                            }))
+                            .into_response();
+                            resp.headers_mut().insert(
+                                "mcp-session-id",
+                                HeaderValue::from_str(&format!("sess-{n}")).unwrap(),
+                            );
+                            resp
+                        }
+                        "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                        "tools/list" => Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "ac.set_temp",
+                                    "description": "设置空调温度",
+                                    "inputSchema": {"type": "object", "properties": {"temp": {"type": "integer"}}}
+                                }]
+                            }
+                        }))
+                        .into_response(),
+                        "tools/call" => {
+                            let sid = headers
+                                .get("mcp-session-id")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let attempt = cc.fetch_add(1, Ordering::SeqCst);
+                            if attempt == 0 && sid == "sess-1" {
+                                // Simulate server restart invalidating old session
+                                return (StatusCode::NOT_FOUND, "session expired").into_response();
+                            }
+                            assert_eq!(sid, "sess-2");
+                            let temp = req.pointer("/params/arguments/temp").and_then(Value::as_i64).unwrap();
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{"type": "text", "text": format!("空调已调至 {temp} 度")}]
+                                }
+                            }))
+                            .into_response()
+                        }
+                        _ => StatusCode::BAD_REQUEST.into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut cfg: AppConfig = serde_yaml::from_str("{}").unwrap();
+        cfg.mcp.servers.push(McpServerConfig {
+            name: "ha".into(),
+            enabled: true,
+            url: format!("http://{addr}/api/mcp"),
+            token: "tok-1".into(),
+            timeout_secs: 5,
+            tools: vec![],
+        });
+
+        let mgr = McpManager::new(Client::new());
+        mgr.sync_from_config(&cfg).await;
+        assert!(mgr.has_tool("ac_set_temp").await);
+        let res = mgr.call_tool("ac_set_temp", json!({"temp": 24})).await.unwrap();
+        assert_eq!(res, "空调已调至 24 度");
+        assert_eq!(init_count.load(Ordering::SeqCst), 2);
+        srv.abort();
     }
 }

@@ -169,19 +169,17 @@ impl ToolContext {
             },
         ];
 
-        if !cfg.agent.weather.qweather_url.trim().is_empty() {
-            specs.push(ToolSpec {
-                name: "get_weather".into(),
-                description: "查询和风天气预报；location 可传城市名或坐标，留空自动按 IP 定位".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "location": { "type": "string", "description": "城市名（如北京、上海）或经纬度" }
-                    },
-                    "required": []
-                }),
-            });
-        }
+        specs.push(ToolSpec {
+            name: "get_weather".into(),
+            description: "查询未来三天天气预报（已配和风天气优先走和风，否则走免费 Open-Meteo）；location 可传城市名或坐标，留空自动定位".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "location": { "type": "string", "description": "城市名（如北京、上海、杭州）或经纬度" }
+                },
+                "required": []
+            }),
+        });
 
         if cfg.agent.web_search.enabled {
             specs.push(ToolSpec {

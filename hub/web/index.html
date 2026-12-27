@@ -2230,6 +2230,7 @@ function addMcpServer() {
 
 async function refreshMcp() {
   try {
+    if (isDirty) await saveFullConfig(true);
     const r = await api('/api/mcp/refresh', { method: 'POST' });
     mcpTools = r.tools || [];
     document.getElementById('m-mcp').textContent = String(mcpTools.length);
@@ -2434,6 +2435,7 @@ function addFastPath() {
 /* Music & Netease */
 async function rescanMusic() {
   try {
+    if (isDirty) await saveFullConfig(true);
     const r = await api('/api/music/rescan', { method: 'POST' });
     document.getElementById('m-tracks').textContent = String(r.local_tracks);
     toast(`扫描完成，共 ${r.local_tracks} 首曲目`);
@@ -2453,7 +2455,9 @@ async function loginNeteaseCode() {
   if (!code) return toast('请输入短信验证码', true);
   try {
     await api('/api/netease/login', { method: 'POST', body: JSON.stringify({ code }) });
-    toast('网易云登录成功');
+    document.getElementById('mus-ne-captcha').value = '';
+    toast('网易云登录成功，Cookie 已保存');
+    await reloadAll();
   } catch (e) { toast('登录失败：' + e.message, true); }
 }
 

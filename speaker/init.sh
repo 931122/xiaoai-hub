@@ -171,40 +171,46 @@ airplay_start() {
         return 0
     fi
 
-    if command -v start-stop-daemon >/dev/null 2>&1; then
-        start-stop-daemon -S -b -m -p "$AIRPLAY_PID" -x "$AIRPLAY_BIN" -- -c "$AIRPLAY_CONF"
-    else
-        (
-            trap '' HUP
-            exec "$AIRPLAY_BIN" -c "$AIRPLAY_CONF" </dev/null >/dev/null 2>&1
-        ) &
-        echo "$!" > "$AIRPLAY_PID"
-    fi
-    sleep 1
-    if pid=$(airplay_pid); then
-        mdns=$(awk -F'"' '/^[[:space:]]*mdns_backend[[:space:]]*=/{print $2; exit}' "$AIRPLAY_CONF" 2>/dev/null || echo tinysvcmdns)
-        echo "airplay started (pid=$pid, name=$(airplay_name), mdns=$mdns)"
-    else
+    attempt=0
+    while [ "$attempt" -lt 2 ]; do
+        attempt=$((attempt + 1))
+        if command -v start-stop-daemon >/dev/null 2>&1; then
+            start-stop-daemon -S -b -m -p "$AIRPLAY_PID" -x "$AIRPLAY_BIN" -- -c "$AIRPLAY_CONF"
+        else
+            (
+                trap '' HUP
+                exec "$AIRPLAY_BIN" -c "$AIRPLAY_CONF" </dev/null >/dev/null 2>&1
+            ) &
+            echo "$!" > "$AIRPLAY_PID"
+        fi
+        sleep 1
+        if pid=$(airplay_pid); then
+            mdns=$(awk -F'"' '/^[[:space:]]*mdns_backend[[:space:]]*=/{print $2; exit}' "$AIRPLAY_CONF" 2>/dev/null || echo tinysvcmdns)
+            echo "airplay started (pid=$pid, name=$(airplay_name), mdns=$mdns)"
+            return 0
+        fi
         rm -f "$AIRPLAY_PID"
-        echo "airplay failed to start" >&2
-        return 1
-    fi
+        sleep 1
+    done
+    echo "airplay failed to start" >&2
+    return 1
 }
 
 airplay_stop() {
     if pid=$(airplay_pid); then
         kill "$pid" 2>/dev/null || true
-        i=0
-        while [ "$i" -lt 5 ]; do
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 1
-            i=$((i + 1))
-        done
-        if kill -0 "$pid" 2>/dev/null; then
-            kill -9 "$pid" 2>/dev/null || true
-        fi
     fi
     killall shairport-sync 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 6 ]; do
+        pidof shairport-sync >/dev/null 2>&1 || break
+        sleep 1
+        i=$((i + 1))
+    done
+    if pidof shairport-sync >/dev/null 2>&1; then
+        killall -9 shairport-sync 2>/dev/null || true
+        sleep 1
+    fi
     rm -f "$AIRPLAY_PID"
     echo "airplay stopped"
 }
