@@ -67,11 +67,12 @@ EOF
 chmod +x "$WRAP_DIR/zig-cc" "$WRAP_DIR/zig-ar"
 
 export "CARGO_TARGET_${ENV_TARGET}_LINKER=$WRAP_DIR/zig-cc"
+export "CARGO_TARGET_${ENV_TARGET}_RUSTFLAGS=-C link-self-contained=no -C target-feature=+crt-static"
 export "${CC_ENV}=$WRAP_DIR/zig-cc"
 export "${AR_ENV}=$WRAP_DIR/zig-ar"
 
 cd "$HUB_DIR"
-cargo build --release --target "$RUST_TARGET"
+cargo build --release --locked --target "$RUST_TARGET"
 OUT="$HUB_DIR/target/$RUST_TARGET/release/xiaoai-hub"
 ls -lh "$OUT"
 file "$OUT"
