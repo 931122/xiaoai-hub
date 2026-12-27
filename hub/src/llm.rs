@@ -270,7 +270,7 @@ impl LlmEngine {
         let history = self.load_history(cfg, &speaker.id).await;
         let specs = self.tools.tool_specs(cfg).await;
         let ha_hint = if cfg.home_assistant.rest.enabled {
-            "\nHome Assistant 已启用：控制全屋灯、开关、空调、窗帘、插座等智能家居设备时，必须优先调用 ha_search 搜索实体（不建议限制 domain，因墙壁开关灯常属于 switch 域），再用 ha_call_service 执行控制；仅已配置的传统红外遥控设备才调用 ir_send。"
+            "\nHome Assistant 已启用：控制全屋灯、开关、空调、窗帘、插座等智能家居设备时，必须优先调用 ha_search 搜索实体（不建议限制 domain，因墙壁开关灯常属于 switch 域），拿到 entity_id 后直接调用 ha_call_service 执行，不要多调一次 ha_get_state，也不要因当前 state 与目标相同而跳过执行；仅已配置的传统红外遥控设备才调用 ir_send。"
         } else {
             ""
         };
@@ -496,7 +496,7 @@ impl LlmEngine {
                             .unwrap_or("{}");
                         let fargs: Value =
                             serde_json::from_str(fargs_str).unwrap_or_else(|_| json!({}));
-                        info!(speaker = %speaker.id, tool = fname, round, "executing OpenAI tool call");
+                        info!(speaker = %speaker.id, tool = fname, args = %fargs, round, "executing OpenAI tool call");
                         let output = self
                             .tools
                             .execute(cfg, speaker, fname, fargs, side_effects)
@@ -646,7 +646,7 @@ impl LlmEngine {
                         let id = block.get("id").and_then(Value::as_str).unwrap_or("tu_0");
                         let name = block.get("name").and_then(Value::as_str).unwrap_or("");
                         let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                        info!(speaker = %speaker.id, tool = name, round, "executing Anthropic tool call");
+                        info!(speaker = %speaker.id, tool = name, args = %input, round, "executing Anthropic tool call");
                         let output = self
                             .tools
                             .execute(cfg, speaker, name, input, side_effects)

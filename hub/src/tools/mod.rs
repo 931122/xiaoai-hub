@@ -220,7 +220,7 @@ impl ToolContext {
         if cfg.home_assistant.rest.enabled {
             specs.push(ToolSpec {
                 name: "ha_search".into(),
-                description: "搜索 Home Assistant 中的设备实体（同时按房间区域和设备名匹配），返回 entity_id、friendly_name、area 与状态。注意：墙面智能开关控制的灯常为 switch 域，搜索时建议不传 domain".into(),
+                description: "搜索 Home Assistant 中的设备实体（同时按房间区域和设备名匹配），返回结果已包含 entity_id、friendly_name、area 与当前 state。注意：墙面智能开关控制的灯常为 switch 域，搜索时建议不传 domain；拿到 entity_id 后如需控制设备，直接调用 ha_call_service，无需再调用 ha_get_state".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -232,7 +232,7 @@ impl ToolContext {
             });
             specs.push(ToolSpec {
                 name: "ha_get_state".into(),
-                description: "查询指定 Home Assistant entity_id 的当前状态".into(),
+                description: "仅在用户明确询问设备当前状态/数值且尚未获取时使用；执行开关或调节控制时不要额外调用此工具".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -243,7 +243,7 @@ impl ToolContext {
             });
             specs.push(ToolSpec {
                 name: "ha_call_service".into(),
-                description: "调用 Home Assistant 服务控制设备（先用 ha_search 获取准确 entity_id，domain 应与 entity_id 前缀一致如 switch/light/climate/cover）".into(),
+                description: "调用 Home Assistant 服务控制设备（先用 ha_search 获取准确 entity_id，domain 应与 entity_id 前缀一致如 switch/light/climate/cover）。收到开关/调节指令后应直接调用服务执行，不要因当前 state 与目标相同而跳过调用".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
