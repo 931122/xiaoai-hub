@@ -89,42 +89,40 @@ jobs:
           path: dist/xiaoai-hub-linux-${{ matrix.arch }}.tar.gz
 
   build-hub-macos:
-    name: Build Hub macOS (${{ matrix.arch }})
+    name: Build Hub macOS (arm64 & amd64)
     needs: verify
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: amd64
-            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: hub
-          key: macos-${{ matrix.arch }}
-      - name: Build release binary
+          key: macos-universal
+      - name: Build macOS arm64 & amd64 binaries
         working-directory: hub
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package tarball
         run: |
-          STAGE="xiaoai-hub-macos-${{ matrix.arch }}"
-          mkdir -p "dist/$STAGE"
-          cp "hub/target/${{ matrix.target }}/release/xiaoai-hub" "dist/$STAGE/"
-          cp hub/config.example.yaml "dist/$STAGE/"
-          cp hub/deploy/install-macos-service.sh "dist/$STAGE/"
-          cp README.md THIRD_PARTY.md "dist/$STAGE/"
-          tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Package tarballs
+        run: |
+          for pair in "arm64:aarch64-apple-darwin" "amd64:x86_64-apple-darwin"; do
+            ARCH="${pair%%:*}"
+            TARGET="${pair#*:}"
+            STAGE="xiaoai-hub-macos-${ARCH}"
+            mkdir -p "dist/$STAGE"
+            cp "hub/target/${TARGET}/release/xiaoai-hub" "dist/$STAGE/"
+            cp hub/config.example.yaml "dist/$STAGE/"
+            cp hub/deploy/install-macos-service.sh "dist/$STAGE/"
+            cp README.md THIRD_PARTY.md "dist/$STAGE/"
+            tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: hub-macos-${{ matrix.arch }}
-          path: dist/xiaoai-hub-macos-${{ matrix.arch }}.tar.gz
+          name: hub-macos
+          path: dist/xiaoai-hub-macos-*.tar.gz
 
   build-speaker-armv7:
     name: Build Speaker ARMv7 Bundle (LX06 / OH2P)

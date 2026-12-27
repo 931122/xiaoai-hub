@@ -53,7 +53,7 @@ for a in "\$@"; do
     continue
   fi
   case "\$a" in
-    --target=*) continue ;;
+    --target=*|-mfix-cortex-a53-843419) continue ;;
     -target|--target) skip=1; continue ;;
     *) args+=("\$a") ;;
   esac
