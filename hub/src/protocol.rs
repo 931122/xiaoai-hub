@@ -15,6 +15,7 @@ pub enum BridgeEventTag {
     AsrFinal,
     NativeHijack,
     NativeAsr,
+    LlmBypass,
     ModeChanged,
     Prepare,
     Audio,
@@ -58,6 +59,7 @@ pub fn parse_bridge_packet(pkt: &[u8], source_ip: String) -> Option<BridgeEvent>
         "ASR_FINAL" => BridgeEventTag::AsrFinal,
         "NATIVE_HIJACK" => BridgeEventTag::NativeHijack,
         "NATIVE_ASR" => BridgeEventTag::NativeAsr,
+        "LLM_BYPASS" => BridgeEventTag::LlmBypass,
         "MODE_CHANGED" => BridgeEventTag::ModeChanged,
         "PREPARE" => BridgeEventTag::Prepare,
         "AUDIO" => BridgeEventTag::Audio,
@@ -320,14 +322,16 @@ impl SpeakerClient {
             .await
     }
 
-    pub async fn sync_hijack_rules(
+    async fn sync_rule_table(
         &self,
         ip: &str,
         port: u16,
         token: &str,
+        clear_cmd: &str,
+        add_prefix: &str,
         rules: &[String],
     ) -> anyhow::Result<usize> {
-        self.send_cmd(ip, port, token, "HIJACK_CLEAR").await?;
+        self.send_cmd(ip, port, token, clear_cmd).await?;
         let mut batch = String::new();
         let mut total = 0usize;
         for rule in rules {
@@ -336,7 +340,7 @@ impl SpeakerClient {
                 continue;
             }
             if !batch.is_empty() && batch.len() + 1 + clean.len() > 1000 {
-                self.send_cmd(ip, port, token, &format!("HIJACK_ADD {batch}"))
+                self.send_cmd(ip, port, token, &format!("{add_prefix} {batch}"))
                     .await?;
                 batch.clear();
             }
@@ -347,10 +351,21 @@ impl SpeakerClient {
             total += 1;
         }
         if !batch.is_empty() {
-            self.send_cmd(ip, port, token, &format!("HIJACK_ADD {batch}"))
+            self.send_cmd(ip, port, token, &format!("{add_prefix} {batch}"))
                 .await?;
         }
         Ok(total)
+    }
+
+    pub async fn sync_hijack_rules(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+        rules: &[String],
+    ) -> anyhow::Result<usize> {
+        self.sync_rule_table(ip, port, token, "HIJACK_CLEAR", "HIJACK_ADD", rules)
+            .await
     }
 
     pub async fn list_hijack_rules(
@@ -372,6 +387,40 @@ impl SpeakerClient {
         let clean = text.replace(['\r', '\n'], " ");
         let reply = self
             .send_cmd(ip, port, token, &format!("HIJACK_TEST {clean}"))
+            .await?;
+        Ok(reply.contains("match=1"))
+    }
+
+    pub async fn sync_bypass_rules(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+        rules: &[String],
+    ) -> anyhow::Result<usize> {
+        self.sync_rule_table(ip, port, token, "BYPASS_CLEAR", "BYPASS_ADD", rules)
+            .await
+    }
+
+    pub async fn list_bypass_rules(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+    ) -> anyhow::Result<String> {
+        self.send_cmd(ip, port, token, "BYPASS_LIST").await
+    }
+
+    pub async fn test_bypass(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+        text: &str,
+    ) -> anyhow::Result<bool> {
+        let clean = text.replace(['\r', '\n'], " ");
+        let reply = self
+            .send_cmd(ip, port, token, &format!("BYPASS_TEST {clean}"))
             .await?;
         Ok(reply.contains("match=1"))
     }
@@ -429,6 +478,11 @@ mod tests {
         let evnh = parse_bridge_packet(pnh, "10.0.0.54".into()).expect("native_hijack");
         assert_eq!(evnh.tag, BridgeEventTag::NativeHijack);
         assert_eq!(evnh.payload_text(), "帮我问天气");
+
+        let pbp = b"XIAOAI2 LLM_BYPASS dlg888 9 opus32\n\xe5\x80\x92\xe8\xae\xa1\xe6\x97\xb6\xe4\xba\x94\xe5\x88\x86\xe9\x92\x9f";
+        let evbp = parse_bridge_packet(pbp, "10.0.0.54".into()).expect("llm_bypass");
+        assert_eq!(evbp.tag, BridgeEventTag::LlmBypass);
+        assert_eq!(evbp.payload_text(), "倒计时五分钟");
     }
 
     #[tokio::test]

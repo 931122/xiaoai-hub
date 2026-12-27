@@ -25,6 +25,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub native_hijack: NativeHijackConfig,
     #[serde(default)]
+    pub llm_bypass: LlmBypassConfig,
+    #[serde(default)]
     pub led: LedConfig,
     #[serde(default)]
     pub asr: AsrConfig,
@@ -151,6 +153,9 @@ pub struct SpeakerConfig {
     /// 原厂小爱模式下是否启用部分文字劫持
     #[serde(default = "default_true")]
     pub partial_hijack: bool,
+    /// 全量文字模式下是否启用原厂白名单反向放行
+    #[serde(default = "default_true")]
+    pub llm_bypass: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -205,6 +210,35 @@ impl Default for NativeHijackConfig {
             continuous_dialog: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LlmBypassConfig {
+    /// 是否在全量文字（llm）模式下启用白名单反向放行给原厂小爱
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 放行规则：默认包含匹配；`^` 开头为前缀匹配；`=` 开头为精确匹配
+    #[serde(default = "default_llm_bypass_rules")]
+    pub rules: Vec<String>,
+}
+
+impl Default for LlmBypassConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rules: default_llm_bypass_rules(),
+        }
+    }
+}
+
+fn default_llm_bypass_rules() -> Vec<String> {
+    vec![
+        "闹钟".to_string(),
+        "倒计时".to_string(),
+        "提醒我".to_string(),
+        "蓝牙".to_string(),
+        "勿扰模式".to_string(),
+    ]
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -779,6 +813,29 @@ impl AppConfig {
             return Vec::new();
         }
         self.effective_hijack_rules()
+    }
+
+    /// Computes the deduplicated rule list to push to speaker C bridges for `llm` mode reverse bypass.
+    pub fn effective_bypass_rules(&self) -> Vec<String> {
+        if !self.llm_bypass.enabled {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for raw in &self.llm_bypass.rules {
+            let clean = raw.replace(['\t', '\r', '\n'], "").trim().to_string();
+            if !clean.is_empty() && clean != "^" && clean != "=" && seen.insert(clean.clone()) {
+                out.push(clean);
+            }
+        }
+        out
+    }
+
+    pub fn bypass_rules_for_speaker(&self, sp: &SpeakerConfig) -> Vec<String> {
+        if !sp.llm_bypass {
+            return Vec::new();
+        }
+        self.effective_bypass_rules()
     }
 }
 

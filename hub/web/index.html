@@ -466,7 +466,7 @@
       </button>
       <button class="nav-item" data-tab="hijack">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-        <span>原厂文字劫持</span>
+        <span>文字劫持与放行</span>
       </button>
       <button class="nav-item" data-tab="services">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
@@ -560,15 +560,15 @@
         </div>
       </section>
 
-      <!-- TAB 2: 原厂文字劫持 -->
+      <!-- TAB 2: 文字劫持与放行 -->
       <section id="tab-hijack" class="tab">
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">原厂模式部分文字劫持</h2>
-              <p class="card-desc">仅在「原厂小爱」模式下生效：命中下表规则时零漏音拦截并交由本服务处理，其余语句完全保留原厂小爱体验</p>
+              <h2 class="card-title">原厂模式 · 部分文字劫持</h2>
+              <p class="card-desc">在「原厂小爱」模式下：命中下表规则时零漏音拦截并交由本服务处理，其余语句保留原厂小爱；所勾选的「剥离触发前缀」在「全量文字」与「纯音频」模式下同样自动生效</p>
             </div>
-            <button class="btn primary sm" onclick="saveHijackOnly()">保存并下发至音箱</button>
+            <button class="btn primary sm" onclick="saveHijackOnly()">保存并下发劫持规则</button>
           </div>
           <div class="card-body">
             <div class="row" style="gap:24px;">
@@ -582,7 +582,7 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">劫持规则表</h2>
+              <h2 class="card-title">部分劫持规则表</h2>
               <p class="card-desc">音箱端本地毫秒级匹配，支持自动去除句末标点</p>
             </div>
           </div>
@@ -626,14 +626,62 @@
         <div class="card">
           <div class="card-head">
             <div>
+              <h2 class="card-title">全量文字模式 · 原厂白名单反向放行</h2>
+              <p class="card-desc">在「全量文字」默认 100% 劫持给本服务的前提下，命中下表规则（如闹钟、倒计时、蓝牙）时反向放行给原厂小爱原生执行</p>
+            </div>
+            <button class="btn primary sm" onclick="saveBypassOnly()">保存并下发放行规则</button>
+          </div>
+          <div class="card-body" style="border-bottom:1px solid var(--border);">
+            <div id="bp-speaker-checks" class="row" style="gap:18px;"></div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:120px;">匹配方式</th>
+                  <th>放行触发文字</th>
+                  <th style="width:190px;">命中后处理</th>
+                  <th style="width:84px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="bp-table-body"></tbody>
+              <tfoot>
+                <tr class="add-row">
+                  <td>
+                    <select id="bp-new-type">
+                      <option value="">包含匹配</option>
+                      <option value="^">前缀匹配</option>
+                      <option value="=">精确匹配</option>
+                    </select>
+                  </td>
+                  <td>
+                    <input type="text" id="bp-new-text" placeholder="输入放行给原厂小爱的词，例如：闹钟 / 倒计时 / 蓝牙" onkeydown="if(event.key==='Enter')addBypassRow()" />
+                  </td>
+                  <td class="muted">反向放行给原厂小爱</td>
+                  <td>
+                    <button class="btn sm primary" onclick="addBypassRow()">添加</button>
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
               <h2 class="card-title">真机匹配校验</h2>
               <p class="card-desc">直接向在线音箱 C Bridge 发送测试句子，验证当前已下发规则的真实命中结果</p>
             </div>
           </div>
           <div class="card-body">
             <div class="row">
-              <select id="hj-test-speaker" style="width:180px;"></select>
-              <input type="text" id="hj-test-text" class="grow" placeholder="例如：帮我问明天杭州天气。 或 明天七点叫我起床。" onkeydown="if(event.key==='Enter')runHijackTest()" />
+              <select id="hj-test-speaker" style="width:170px;"></select>
+              <select id="hj-test-kind" style="width:190px;">
+                <option value="hijack">测试：原厂部分劫持</option>
+                <option value="bypass">测试：全量反向放行</option>
+              </select>
+              <input type="text" id="hj-test-text" class="grow" placeholder="例如：帮我问明天杭州天气。 或 设个五分钟倒计时。" onkeydown="if(event.key==='Enter')runHijackTest()" />
               <button class="btn primary" onclick="runHijackTest()">测试</button>
             </div>
             <div id="hj-test-result" style="margin-top:10px;"></div>
@@ -983,6 +1031,7 @@
                     <th style="width:86px;">端口</th>
                     <th style="width:120px;">独立模式</th>
                     <th style="width:76px;">部分劫持</th>
+                    <th style="width:76px;">原厂放行</th>
                     <th style="width:68px;">操作</th>
                   </tr>
                 </thead>
@@ -1226,7 +1275,7 @@ let isDirty = false;
 
 const tabTitles = {
   devices: '设备与控制',
-  hijack: '原厂文字劫持',
+  hijack: '文字劫持与放行',
   services: '能力与服务',
   system: '系统与规则',
   ota: '固件与 OTA'
@@ -1340,6 +1389,7 @@ async function reloadAll() {
     populateForms();
     renderDashboard();
     renderHijackTable();
+    renderBypassTable();
     renderMcpTable();
     renderSpeakersCfg();
     renderIrCfg();
@@ -1616,12 +1666,24 @@ function renderDashboard() {
           </div>
 
           <div class="row-between" style="padding:8px 10px;background:var(--surface-sub);border:1px solid var(--border);border-radius:var(--radius-sm);">
-            <label class="check" style="${m==='native'?'':'opacity:.55;cursor:not-allowed;'}">
-              <input type="checkbox" ${sp.partial_hijack?'checked':''} ${m==='native'?'':'disabled'}
-                onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
-              <span>部分文字劫持</span>
-            </label>
-            <span class="muted">${m==='native' ? (sp.partial_hijack ? `已生效 ${sp.hijack_count ?? 0} 条规则` : '未勾选，纯原厂小爱') : '仅原厂小爱模式生效'}</span>
+            ${m === 'native' ? `
+              <label class="check">
+                <input type="checkbox" ${sp.partial_hijack?'checked':''}
+                  onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
+                <span>部分文字劫持</span>
+              </label>
+              <span class="muted">${sp.partial_hijack ? `已生效 ${sp.hijack_count ?? 0} 条劫持规则` : '未勾选，纯原厂小爱'}</span>
+            ` : m === 'llm' ? `
+              <label class="check">
+                <input type="checkbox" ${sp.llm_bypass!==false?'checked':''}
+                  onchange="toggleSpeakerLlmBypass('${esc(sp.id)}', this.checked)" />
+                <span>原厂白名单放行</span>
+              </label>
+              <span class="muted">${sp.llm_bypass!==false ? `已全量劫持（放行 ${sp.bypass_count ?? 0} 条原厂规则）` : '已全量劫持（100% 接管）'}</span>
+            ` : `
+              <span style="font-size:13px;color:var(--text-2);">底层音频流接管</span>
+              <span class="muted">外部 ASR 全量识别（前缀剥离同样生效）</span>
+            `}
           </div>
 
           <div class="sp-divider"></div>
@@ -1697,6 +1759,20 @@ async function toggleSpeakerPartialHijack(id, enabled) {
       body: JSON.stringify({ enabled })
     });
     toast(enabled ? `${id} 已开启部分文字劫持（${r.synced} 条规则）` : `${id} 已关闭部分文字劫持`);
+    await reloadAll();
+  } catch (e) {
+    toast('切换失败：' + e.message, true);
+    await reloadAll();
+  }
+}
+
+async function toggleSpeakerLlmBypass(id, enabled) {
+  try {
+    const r = await api(`/api/speakers/${encodeURIComponent(id)}/llm_bypass`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled })
+    });
+    toast(enabled ? `${id} 已开启原厂白名单放行（${r.synced} 条规则）` : `${id} 已关闭原厂放行（100% 全量劫持）`);
     await reloadAll();
   } catch (e) {
     toast('切换失败：' + e.message, true);
@@ -1881,23 +1957,115 @@ async function saveHijackOnly() {
       method: 'POST',
       body: JSON.stringify({ ...stateCfg.native_hijack, persist: true })
     });
-    toast(`已保存并下发 ${r.effective_count} 条规则`);
+    toast(`已保存并下发 ${r.effective_count} 条劫持规则`);
+    await reloadAll();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+}
+
+function renderBypassTable() {
+  stateCfg.llm_bypass = stateCfg.llm_bypass || { enabled: true, rules: [] };
+  const spChecks = document.getElementById('bp-speaker-checks');
+  spChecks.innerHTML = (liveSpeakers || []).map(sp => `
+    <label class="check">
+      <input type="checkbox" ${sp.llm_bypass!==false?'checked':''}
+        onchange="toggleSpeakerLlmBypass('${esc(sp.id)}', this.checked)" />
+      <span>${esc(sp.name)}（${esc(sp.id)}）原厂白名单放行</span>
+    </label>
+  `).join('');
+
+  const tbody = document.getElementById('bp-table-body');
+  const rules = stateCfg.llm_bypass.rules || [];
+  if (!rules.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">暂无放行规则（全量文字模式下将 100% 全部劫持给本服务）。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rules.map((raw, i) => {
+    const p = parseRule(raw);
+    return `
+      <tr>
+        <td>
+          <select onchange="updateBypassRow(${i}, this.value, null)">
+            <option value="" ${p.type===''?'selected':''}>包含匹配</option>
+            <option value="^" ${p.type==='^'?'selected':''}>前缀匹配</option>
+            <option value="=" ${p.type==='='?'selected':''}>精确匹配</option>
+          </select>
+        </td>
+        <td>
+          <input type="text" value="${esc(p.text)}" onchange="updateBypassRow(${i}, null, this.value)" />
+        </td>
+        <td><span class="tag warn">反向放行给原厂小爱</span></td>
+        <td><button class="btn sm danger" onclick="deleteBypassRow(${i})">删除</button></td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function updateBypassRow(index, newType, newText) {
+  const cur = parseRule(stateCfg.llm_bypass.rules[index]);
+  const type = newType !== null ? newType : cur.type;
+  const text = (newText !== null ? newText : cur.text).trim();
+  if (!text) return;
+  stateCfg.llm_bypass.rules[index] = type + text;
+  markDirty();
+  renderBypassTable();
+}
+
+function addBypassRow() {
+  const type = document.getElementById('bp-new-type').value;
+  const inp = document.getElementById('bp-new-text');
+  const text = inp.value.trim();
+  if (!text) return;
+  const rule = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
+  stateCfg.llm_bypass = stateCfg.llm_bypass || { enabled: true, rules: [] };
+  stateCfg.llm_bypass.rules = stateCfg.llm_bypass.rules || [];
+  if (!stateCfg.llm_bypass.rules.includes(rule)) {
+    stateCfg.llm_bypass.rules.push(rule);
+  }
+  inp.value = '';
+  markDirty();
+  renderBypassTable();
+}
+
+function deleteBypassRow(index) {
+  stateCfg.llm_bypass.rules.splice(index, 1);
+  markDirty();
+  renderBypassTable();
+}
+
+async function saveBypassOnly() {
+  collectForms();
+  stateCfg.llm_bypass = stateCfg.llm_bypass || { enabled: true, rules: [] };
+  stateCfg.llm_bypass.enabled = true;
+  try {
+    const r = await api('/api/bypass', {
+      method: 'POST',
+      body: JSON.stringify({ ...stateCfg.llm_bypass, persist: true })
+    });
+    toast(`已保存并下发 ${r.effective_count} 条原厂放行规则`);
     await reloadAll();
   } catch (e) { toast('保存失败：' + e.message, true); }
 }
 
 async function runHijackTest() {
   const spId = document.getElementById('hj-test-speaker').value;
+  const kind = document.getElementById('hj-test-kind').value;
   const text = document.getElementById('hj-test-text').value.trim();
   if (!spId || !text) return;
   try {
-    const r = await api(`/api/speakers/${encodeURIComponent(spId)}/hijack/test`, {
+    const endpoint = kind === 'bypass' ? 'bypass/test' : 'hijack/test';
+    const r = await api(`/api/speakers/${encodeURIComponent(spId)}/${endpoint}`, {
       method: 'POST',
       body: JSON.stringify({ text })
     });
-    document.getElementById('hj-test-result').innerHTML = r.matched
-      ? `<span class="tag ok">命中劫持：原厂将静音拦截，转交本服务处理</span>`
-      : `<span class="tag">未命中：保持原厂小爱正常响应</span>`;
+    if (kind === 'bypass') {
+      document.getElementById('hj-test-result').innerHTML = r.matched
+        ? `<span class="tag warn">命中放行白名单：全量文字模式下将反向交回原厂小爱执行</span>`
+        : `<span class="tag ok">未命中放行：全量文字模式下由本服务劫持处理</span>`;
+    } else {
+      document.getElementById('hj-test-result').innerHTML = r.matched
+        ? `<span class="tag ok">命中部分劫持：原厂小爱模式下将静音拦截，转交本服务处理</span>`
+        : `<span class="tag">未命中劫持：原厂小爱模式下保持原厂正常响应</span>`;
+    }
   } catch (e) {
     document.getElementById('hj-test-result').innerHTML = `<span class="tag err">校验失败：${esc(e.message)}</span>`;
   }
@@ -1961,13 +2129,14 @@ function renderSpeakersCfg() {
         </select>
       </td>
       <td><input type="checkbox" ${s.partial_hijack!==false?'checked':''} onchange="stateCfg.speakers[${i}].partial_hijack=this.checked;markDirty()" /></td>
+      <td><input type="checkbox" ${s.llm_bypass!==false?'checked':''} onchange="stateCfg.speakers[${i}].llm_bypass=this.checked;markDirty()" /></td>
       <td><button class="btn sm danger" onclick="stateCfg.speakers.splice(${i},1);markDirty();renderSpeakersCfg()">删除</button></td>
     </tr>
-  `).join('') || '<tr><td colspan="8" class="muted">暂无音箱</td></tr>';
+  `).join('') || '<tr><td colspan="9" class="muted">暂无音箱</td></tr>';
 }
 
 function addSpeakerRow() {
-  stateCfg.speakers.push({ id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '10.0.0.55', ctrl_port: 19527, mode: '', partial_hijack: true });
+  stateCfg.speakers.push({ id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '10.0.0.55', ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true });
   markDirty();
   renderSpeakersCfg();
 }
@@ -2189,6 +2358,7 @@ const kindLabel = {
   WAKE: ['唤醒', 'info'],
   NATIVE_HIJACK: ['原厂劫持', 'ok'],
   NATIVE_ASR: ['原厂放行', ''],
+  LLM_BYPASS: ['反向放行', 'warn'],
   ASR_FINAL: ['文字识别', 'info'],
   AUDIO_ASR: ['音频识别', 'info'],
   FAST_PATH: ['快路径', 'ok'],

@@ -5,10 +5,10 @@
 ## 核心能力
 
 - **音箱端极简部署**：音箱 `/data` 下仅保留 1 个统一控制脚本 `/data/init.sh` 与 1 个 `/data/xiaoai/` 目录（4 个文件，总计约 415 KB），无常驻脚本进程。
-- **三模式语音引擎 + 原厂部分文字劫持**：
+- **三模式语音引擎 + 双向文字劫持与放行**：
   - `native`（原厂小爱模式）：支持按音箱勾选开启**部分文字零漏音劫持**（前缀 `^` / 精确 `=` / 包含匹配 + 前缀剥离），命中关键词转交本地大模型或快路径，未命中 100% 走原厂小爱。
-  - `llm`（文字劫持模式）：复用小爱免费云端 ASR，全量拦截原厂播报并交由本地/云端大模型处理。
-  - `llm_audio`（纯音频隔离模式）：底层截断音频流并转发至外部 Whisper / OpenAI Realtime ASR。
+  - `llm`（全量文字劫持模式）：复用小爱免费云端 ASR，默认全量拦截原厂播报并交由本服务处理（共享触发前缀自动剥离），同时支持按音箱勾选开启**原厂白名单反向放行**（如闹钟、倒计时、蓝牙等指令直接放行回原厂小爱原生执行）。
+  - `llm_audio`（纯音频隔离模式）：底层截断音频流并转发至外部 Whisper / OpenAI Realtime ASR（同样支持触发前缀剥离）。
 - **全链路红外学习与防死机修复**：通过 `libir_fix.so` 修复小米 `libir-agent-codec.so` 的 `ir_code_decode` 缺 `\0` 越界导致红灯重启的问题，支持在 Web 控制台直接触发音箱红外学习与抓取上次米家码。
 - **多源能力集成**：支持 OpenAI / Anthropic 协议大模型（自动兼容推理思考参数）、Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
 - **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），通过系统 `mdnsd` 零冲突广播，走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
@@ -189,7 +189,7 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 若在 `hub/config.yaml` 中设置了 `server.admin_token`，除 `/health` 与 `/media/*` 外所有 `/api/*` 请求均需携带 `X-Admin-Token` 或 `Authorization: Bearer <token>`：
 
 - 设备与语音：`GET /api/speakers`、`POST /api/speakers/{id}/mode`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/tts`、`POST /api/speakers/{id}/volume`
-- 原厂文字劫持：`GET|POST /api/hijack`、`POST /api/speakers/{id}/hijack/test`
+- 文字劫持与放行：`GET|POST /api/hijack`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/hijack/test`、`GET|POST /api/bypass`、`POST /api/speakers/{id}/llm_bypass`、`POST /api/speakers/{id}/bypass/test`
 - 红外控制与学习：`POST /api/speakers/{id}/ir`、`POST /api/speakers/{id}/ir/learn`、`GET /api/speakers/{id}/ir/last`
 - 音乐与 MCP：`GET|POST /api/speakers/{id}/music`、`POST /api/music/rescan`、`GET /api/mcp/tools`、`POST /api/mcp/refresh`
 - 固件与 OTA：`GET /api/ota/status`、`GET /api/ota/check?model=LX06`、`POST /api/ota/build`、`POST /api/ota/upload`、`POST /api/ota/repack`、`GET /api/ota/hook-script`、`GET /api/ota/builds/{id}/{file}`

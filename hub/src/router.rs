@@ -126,9 +126,38 @@ impl VoiceRouter {
                     self.events.push(&sp.id, "NATIVE_ASR", text).await;
                 }
             }
-            BridgeEventTag::AsrFinal => {
+            BridgeEventTag::LlmBypass => {
                 let text = ev.payload_text();
-                if text.is_empty() {
+                let dedup_key = format!("bp:{}:{}", ev.source_ip, ev.dialog_id);
+                if !self.dedup.check_and_record(&dedup_key).await {
+                    return;
+                }
+                self.cancel_followup_timer(&ev.source_ip).await;
+                self.cancel_active_task(&ev.source_ip).await;
+                let cfg = self.config.read().await.clone();
+                let sp = resolve_speaker(&cfg, &ev.source_ip);
+                info!(
+                    ip = %ev.source_ip,
+                    dialog = %ev.dialog_id,
+                    text = %text,
+                    "[LLM_BYPASS] handed back to native XiaoAI"
+                );
+                self.cleanup_leds(&cfg, &sp).await;
+                if !text.is_empty() {
+                    self.events.push(&sp.id, "LLM_BYPASS", text).await;
+                }
+                // Give native XiaoAI ~5s to play its reply before restoring any interrupted Hub music.
+                let music = self.music.clone();
+                let cfg_clone = cfg.clone();
+                let sp_clone = sp.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    music.restore_after_interruption(&cfg_clone, &sp_clone).await;
+                });
+            }
+            BridgeEventTag::AsrFinal => {
+                let raw_text = ev.payload_text();
+                if raw_text.is_empty() {
                     return;
                 }
                 let dedup_key = format!("{}:{}", ev.source_ip, ev.dialog_id);
@@ -136,12 +165,30 @@ impl VoiceRouter {
                     return;
                 }
                 self.cancel_followup_timer(&ev.source_ip).await;
-                info!(ip = %ev.source_ip, dialog = %ev.dialog_id, text = %text, "[ASR_FINAL]");
-                let cfg = self.config.read().await;
+                let cfg = self.config.read().await.clone();
                 let sp = resolve_speaker(&cfg, &ev.source_ip);
-                drop(cfg);
-                self.events.push(&sp.id, "ASR_FINAL", &text).await;
-                self.spawn_utterance_task(ev.source_ip, text, false).await;
+                let effective_text =
+                    strip_hijack_prefix(&raw_text, &cfg.native_hijack.strip_prefixes);
+                info!(
+                    ip = %ev.source_ip,
+                    dialog = %ev.dialog_id,
+                    raw = %raw_text,
+                    effective = %effective_text,
+                    "[ASR_FINAL]"
+                );
+                self.events
+                    .push(
+                        &sp.id,
+                        "ASR_FINAL",
+                        if effective_text != raw_text {
+                            format!("{raw_text} → {effective_text}")
+                        } else {
+                            raw_text
+                        },
+                    )
+                    .await;
+                self.spawn_utterance_task(ev.source_ip, effective_text, false)
+                    .await;
             }
             BridgeEventTag::Prepare => {
                 self.cancel_followup_timer(&ev.source_ip).await;
@@ -211,9 +258,21 @@ impl VoiceRouter {
                     self.cleanup_leds(&cfg, &sp).await;
                     self.music.restore_after_interruption(&cfg, &sp).await;
                 } else {
-                    info!(speaker = %sp.id, text = %text, "[REALTIME_ASR_OK]");
-                    self.events.push(&sp.id, "AUDIO_ASR", &text).await;
-                    self.spawn_utterance_task(source_ip, text, false).await;
+                    let effective_text =
+                        strip_hijack_prefix(&text, &cfg.native_hijack.strip_prefixes);
+                    info!(speaker = %sp.id, raw = %text, effective = %effective_text, "[REALTIME_ASR_OK]");
+                    self.events
+                        .push(
+                            &sp.id,
+                            "AUDIO_ASR",
+                            if effective_text != text {
+                                format!("{text} → {effective_text}")
+                            } else {
+                                text
+                            },
+                        )
+                        .await;
+                    self.spawn_utterance_task(source_ip, effective_text, false).await;
                 }
             }
             AudioPushOutcome::ReadyToTranscribe { dialog_id, pcm } => {
@@ -301,9 +360,25 @@ impl VoiceRouter {
             );
             match router.asr.transcribe(&cfg.asr, &pcm).await {
                 Ok(text) if !text.is_empty() => {
-                    info!(speaker = %speaker.id, text = %text, "[AUDIO_ASR_OK]");
-                    router.events.push(&speaker.id, "AUDIO_ASR", &text).await;
-                    if let Err(err) = router.process_utterance(&ip_clone, &text, false).await {
+                    let effective_text =
+                        strip_hijack_prefix(&text, &cfg.native_hijack.strip_prefixes);
+                    info!(speaker = %speaker.id, raw = %text, effective = %effective_text, "[AUDIO_ASR_OK]");
+                    router
+                        .events
+                        .push(
+                            &speaker.id,
+                            "AUDIO_ASR",
+                            if effective_text != text {
+                                format!("{text} → {effective_text}")
+                            } else {
+                                text
+                            },
+                        )
+                        .await;
+                    if let Err(err) = router
+                        .process_utterance(&ip_clone, &effective_text, false)
+                        .await
+                    {
                         error!(ip = %ip_clone, "failed to process transcribed audio: {err:#}");
                     }
                 }
@@ -598,6 +673,7 @@ fn resolve_speaker(cfg: &AppConfig, source_ip: &str) -> SpeakerConfig {
             ctrl_port: 19527,
             mode: String::new(),
             partial_hijack: true,
+            llm_bypass: true,
         })
 }
 

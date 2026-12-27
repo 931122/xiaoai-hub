@@ -26,6 +26,7 @@ speakers:
     ctrl_port: 19527
     mode: ""
     partial_hijack: true
+    llm_bypass: true
   # - id: "oh2p"
   #   name: "Xiaomi智能音箱Pro"
   #   room: "卧室"
@@ -33,6 +34,7 @@ speakers:
   #   ctrl_port: 19527
   #   mode: ""
   #   partial_hijack: true
+  #   llm_bypass: true
 
 dialog:
   # 播完回复后是否免二次唤醒自动进入下一轮连续对话
@@ -60,7 +62,7 @@ native_hijack:
     - "厨房灯"
     - "NAS音乐"
     - "本地音乐"
-  # 命中前缀规则后自动剥离的前缀（例如 "帮我问明天杭州天气" -> "明天杭州天气"）
+  # 命中前缀规则后自动剥离的前缀（原厂部分劫持与全量文字模式均生效）
   strip_prefixes:
     - "帮我问一下"
     - "帮我问"
@@ -68,6 +70,16 @@ native_hijack:
     - "请问"
   # 小爱模式下单次劫持回答完是否免唤醒追问（false = 答完即保持纯原厂小爱）
   continuous_dialog: false
+
+# 全量文字（llm）模式下的原厂白名单反向放行（默认全走大模型，命中以下规则时反向放行给原厂小爱执行）
+llm_bypass:
+  enabled: true
+  rules:
+    - "闹钟"
+    - "倒计时"
+    - "提醒我"
+    - "蓝牙"
+    - "勿扰模式"
 
 led:
   enabled: true

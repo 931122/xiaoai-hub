@@ -98,6 +98,7 @@ enum {
 #define NAS_FILE        "/tmp/xiaoai_bridge_nas"
 #define TOKEN_FILE      "/tmp/xiaoai_bridge_token"
 #define HIJACK_FILE     "/tmp/xiaoai_bridge_hijack"
+#define BYPASS_FILE     "/tmp/xiaoai_bridge_bypass"
 #define DUCK_VOL_FILE   "/tmp/xiaoai_bridge_duck_vol"
 #define AUDIO_DUMP_FILE "/tmp/xiaoai_last_turn.audio"
 #define TEXT_DUMP_FILE  "/tmp/xiaoai_last_asr.txt"
@@ -148,9 +149,12 @@ static int g_udp_out_fd = -1;
 static int g_audio_dump_fd = -1;
 
 static char g_hijacked_dialog_id[64] = {0};
+static char g_bypassed_dialog_id[64] = {0};
 static char g_last_final_dialog_id[64] = {0};
 static char g_hijack_rules[MAX_HIJACK_RULES][MAX_HIJACK_LEN];
 static int g_hijack_rule_count = 0;
+static char g_bypass_rules[MAX_HIJACK_RULES][MAX_HIJACK_LEN];
+static int g_bypass_rule_count = 0;
 static time_t g_native_followup_until = 0;
 
 static const ProtobufCFieldDescriptor *find_field(const ProtobufCMessageDescriptor *desc, const char *name) {
@@ -255,20 +259,20 @@ static void set_mode(const char *mode) {
     syslog(LOG_INFO, "[xiaoai_bridge] mode=%s", mode);
 }
 
-static void save_hijack_rules_locked(void) {
-    int fd = open(HIJACK_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+static void save_rule_table_locked(const char *path, char rules[][MAX_HIJACK_LEN], int count) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
-    for (int i = 0; i < g_hijack_rule_count; i++) {
-        size_t len = strlen(g_hijack_rules[i]);
+    for (int i = 0; i < count; i++) {
+        size_t len = strlen(rules[i]);
         if (len > 0) {
-            write(fd, g_hijack_rules[i], len);
+            write(fd, rules[i], len);
             write(fd, "\n", 1);
         }
     }
     close(fd);
 }
 
-static void add_hijack_rule_locked(const char *rule, size_t len) {
+static void add_rule_to_table_locked(char rules[][MAX_HIJACK_LEN], int *count, const char *rule, size_t len) {
     while (len > 0 && (rule[0] == ' ' || rule[0] == '\t' || rule[0] == '\r' || rule[0] == '\n')) {
         rule++;
         len--;
@@ -276,27 +280,51 @@ static void add_hijack_rule_locked(const char *rule, size_t len) {
     while (len > 0 && (rule[len - 1] == ' ' || rule[len - 1] == '\t' || rule[len - 1] == '\r' || rule[len - 1] == '\n')) {
         len--;
     }
-    if (len == 0 || len >= MAX_HIJACK_LEN || g_hijack_rule_count >= MAX_HIJACK_RULES) return;
+    if (len == 0 || len >= MAX_HIJACK_LEN || *count >= MAX_HIJACK_RULES) return;
 
     char tmp[MAX_HIJACK_LEN];
     memcpy(tmp, rule, len);
     tmp[len] = '\0';
-    for (int i = 0; i < g_hijack_rule_count; i++) {
-        if (strcmp(g_hijack_rules[i], tmp) == 0) return;
+    for (int i = 0; i < *count; i++) {
+        if (strcmp(rules[i], tmp) == 0) return;
     }
-    memcpy(g_hijack_rules[g_hijack_rule_count], tmp, len + 1);
-    g_hijack_rule_count++;
+    memcpy(rules[*count], tmp, len + 1);
+    (*count)++;
+}
+
+static void load_rule_table_locked(const char *path, char rules[][MAX_HIJACK_LEN], int *count) {
+    *count = 0;
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+    char line[MAX_HIJACK_LEN + 16];
+    while (fgets(line, sizeof(line), fp) != NULL && *count < MAX_HIJACK_RULES) {
+        add_rule_to_table_locked(rules, count, line, strlen(line));
+    }
+    fclose(fp);
+}
+
+static void save_hijack_rules_locked(void) {
+    save_rule_table_locked(HIJACK_FILE, g_hijack_rules, g_hijack_rule_count);
+}
+
+static void add_hijack_rule_locked(const char *rule, size_t len) {
+    add_rule_to_table_locked(g_hijack_rules, &g_hijack_rule_count, rule, len);
 }
 
 static void load_hijack_rules_locked(void) {
-    g_hijack_rule_count = 0;
-    FILE *fp = fopen(HIJACK_FILE, "r");
-    if (!fp) return;
-    char line[MAX_HIJACK_LEN + 16];
-    while (fgets(line, sizeof(line), fp) != NULL && g_hijack_rule_count < MAX_HIJACK_RULES) {
-        add_hijack_rule_locked(line, strlen(line));
-    }
-    fclose(fp);
+    load_rule_table_locked(HIJACK_FILE, g_hijack_rules, &g_hijack_rule_count);
+}
+
+static void save_bypass_rules_locked(void) {
+    save_rule_table_locked(BYPASS_FILE, g_bypass_rules, g_bypass_rule_count);
+}
+
+static void add_bypass_rule_locked(const char *rule, size_t len) {
+    add_rule_to_table_locked(g_bypass_rules, &g_bypass_rule_count, rule, len);
+}
+
+static void load_bypass_rules_locked(void) {
+    load_rule_table_locked(BYPASS_FILE, g_bypass_rules, &g_bypass_rule_count);
 }
 
 static void strip_utterance_edges(const char *src, char *dst, size_t dst_sz) {
@@ -330,14 +358,14 @@ static void strip_utterance_edges(const char *src, char *dst, size_t dst_sz) {
     }
 }
 
-static int match_native_hijack_locked(const char *text) {
-    if (!text || !*text || g_hijack_rule_count <= 0) return 0;
+static int match_rule_table_locked(char rules[][MAX_HIJACK_LEN], int count, const char *text) {
+    if (!text || !*text || count <= 0) return 0;
     char clean[512];
     strip_utterance_edges(text, clean, sizeof(clean));
     if (!clean[0]) return 0;
 
-    for (int i = 0; i < g_hijack_rule_count; i++) {
-        const char *r = g_hijack_rules[i];
+    for (int i = 0; i < count; i++) {
+        const char *r = rules[i];
         if (r[0] == '^') {
             const char *pat = r + 1;
             size_t plen = strlen(pat);
@@ -350,6 +378,14 @@ static int match_native_hijack_locked(const char *text) {
         }
     }
     return 0;
+}
+
+static int match_native_hijack_locked(const char *text) {
+    return match_rule_table_locked(g_hijack_rules, g_hijack_rule_count, text);
+}
+
+static int match_llm_bypass_locked(const char *text) {
+    return match_rule_table_locked(g_bypass_rules, g_bypass_rule_count, text);
 }
 
 static size_t json_escape(const char *src, char *dst, size_t dst_sz) {
@@ -1125,10 +1161,29 @@ int _ZN4aivs11Instruction5buildERKNSt7__cxx1112basic_stringIcSt11char_traitsIcES
                            mode_name(mode), dialog_id, text);
 
                     if (mode == MODE_LLM_TEXT) {
+                        int should_bypass = 0;
                         pthread_mutex_lock(&g_lock);
-                        strncpy(g_hijacked_dialog_id, dialog_id, sizeof(g_hijacked_dialog_id) - 1);
+                        should_bypass = match_llm_bypass_locked(text);
+                        if (should_bypass) {
+                            strncpy(g_bypassed_dialog_id, dialog_id, sizeof(g_bypassed_dialog_id) - 1);
+                            if (strcmp(g_hijacked_dialog_id, dialog_id) == 0) {
+                                g_hijacked_dialog_id[0] = '\0';
+                            }
+                        } else {
+                            strncpy(g_hijacked_dialog_id, dialog_id, sizeof(g_hijacked_dialog_id) - 1);
+                            if (strcmp(g_bypassed_dialog_id, dialog_id) == 0) {
+                                g_bypassed_dialog_id[0] = '\0';
+                            }
+                        }
                         pthread_mutex_unlock(&g_lock);
-                        forward_to_nas("ASR_FINAL", dialog_id, (const uint8_t *)text, strlen(text));
+
+                        if (should_bypass) {
+                            syslog(LOG_INFO, "[xiaoai_bridge] [LLM_BYPASS] dialog=%s text=%s",
+                                   dialog_id, text);
+                            forward_to_nas("LLM_BYPASS", dialog_id, (const uint8_t *)text, strlen(text));
+                        } else {
+                            forward_to_nas("ASR_FINAL", dialog_id, (const uint8_t *)text, strlen(text));
+                        }
                     } else {
                         int should_hijack = 0;
                         pthread_mutex_lock(&g_lock);
@@ -1167,11 +1222,23 @@ int _ZN4aivs11Instruction5buildERKNSt7__cxx1112basic_stringIcSt11char_traitsIcES
     }
 
     int is_hijacked_dialog = 0;
+    int is_bypassed_dialog = 0;
     if (dialog_id[0] != '\0') {
         pthread_mutex_lock(&g_lock);
         is_hijacked_dialog = (g_hijacked_dialog_id[0] != '\0' &&
                               strcmp(dialog_id, g_hijacked_dialog_id) == 0);
+        is_bypassed_dialog = (g_bypassed_dialog_id[0] != '\0' &&
+                              strcmp(dialog_id, g_bypassed_dialog_id) == 0);
         pthread_mutex_unlock(&g_lock);
+    }
+
+    if (is_bypassed_dialog) {
+        if (strcmp(ns, "Dialog") == 0 && strcmp(name, "Finish") == 0) {
+            pthread_mutex_lock(&g_lock);
+            g_bypassed_dialog_id[0] = '\0';
+            pthread_mutex_unlock(&g_lock);
+        }
+        return real_inst_build_fn ? real_inst_build_fn(json_str, out_shared_ptr) : 0;
     }
 
     if (mode == MODE_LLM_TEXT || is_hijacked_dialog) {
@@ -1285,6 +1352,7 @@ static void *control_thread_main(void *arg) {
             finish_llm_turn_locked(1, 0);
             g_native_followup_until = 0;
             g_hijacked_dialog_id[0] = '\0';
+            g_bypassed_dialog_id[0] = '\0';
             pthread_mutex_unlock(&g_lock);
             set_mode("native");
             reply = "OK mode=native\n";
@@ -1298,9 +1366,10 @@ static void *control_thread_main(void *arg) {
             const char *nas_str = nas_buf[0] ? nas_buf : "unset";
             pthread_mutex_lock(&g_lock);
             int hcnt = g_hijack_rule_count;
+            int bcnt = g_bypass_rule_count;
             pthread_mutex_unlock(&g_lock);
-            snprintf(reply_buf, sizeof(reply_buf), "OK mode=%s speech_fd=%d codec=%s turn=%u hijack=%d nas=%s\n",
-                     mode_name(get_mode()), g_speech_fd, g_speech_codec, g_turn_seq, hcnt, nas_str);
+            snprintf(reply_buf, sizeof(reply_buf), "OK mode=%s speech_fd=%d codec=%s turn=%u hijack=%d bypass=%d nas=%s\n",
+                     mode_name(get_mode()), g_speech_fd, g_speech_codec, g_turn_seq, hcnt, bcnt, nas_str);
             reply = reply_buf;
         } else if (strcmp(cmd, "HIJACK_CLEAR") == 0) {
             pthread_mutex_lock(&g_lock);
@@ -1347,6 +1416,54 @@ static void *control_thread_main(void *arg) {
         } else if (strncmp(cmd, "HIJACK_TEST ", 12) == 0) {
             pthread_mutex_lock(&g_lock);
             int matched = match_native_hijack_locked(cmd + 12);
+            pthread_mutex_unlock(&g_lock);
+            snprintf(reply_buf, sizeof(reply_buf), "OK match=%d\n", matched);
+            reply = reply_buf;
+        } else if (strcmp(cmd, "BYPASS_CLEAR") == 0) {
+            pthread_mutex_lock(&g_lock);
+            g_bypass_rule_count = 0;
+            g_bypassed_dialog_id[0] = '\0';
+            save_bypass_rules_locked();
+            pthread_mutex_unlock(&g_lock);
+            reply = "OK bypass_cleared\n";
+        } else if (strncmp(cmd, "BYPASS_ADD ", 11) == 0) {
+            const char *p = cmd + 11;
+            pthread_mutex_lock(&g_lock);
+            while (*p) {
+                const char *sep = strchr(p, '\t');
+                size_t len = sep ? (size_t)(sep - p) : strlen(p);
+                add_bypass_rule_locked(p, len);
+                if (!sep) break;
+                p = sep + 1;
+            }
+            save_bypass_rules_locked();
+            int bcnt = g_bypass_rule_count;
+            pthread_mutex_unlock(&g_lock);
+            snprintf(reply_buf, sizeof(reply_buf), "OK bypass_count=%d\n", bcnt);
+            reply = reply_buf;
+        } else if (strcmp(cmd, "BYPASS_LIST") == 0) {
+            pthread_mutex_lock(&g_lock);
+            int off = snprintf(reply_buf, sizeof(reply_buf), "OK %d", g_bypass_rule_count);
+            if (off < 0) off = 0;
+            if (off >= (int)sizeof(reply_buf) - 2) off = (int)sizeof(reply_buf) - 2;
+            for (int i = 0; i < g_bypass_rule_count; i++) {
+                int rem = (int)sizeof(reply_buf) - off - 2;
+                if (rem <= 1) break;
+                int wrote = snprintf(reply_buf + off, (size_t)rem + 1, "%c%s",
+                                     i == 0 ? ' ' : '\t', g_bypass_rules[i]);
+                if (wrote <= 0 || wrote >= rem) {
+                    reply_buf[off] = '\0';
+                    break;
+                }
+                off += wrote;
+            }
+            reply_buf[off++] = '\n';
+            reply_buf[off] = '\0';
+            pthread_mutex_unlock(&g_lock);
+            reply = reply_buf;
+        } else if (strncmp(cmd, "BYPASS_TEST ", 12) == 0) {
+            pthread_mutex_lock(&g_lock);
+            int matched = match_llm_bypass_locked(cmd + 12);
             pthread_mutex_unlock(&g_lock);
             snprintf(reply_buf, sizeof(reply_buf), "OK match=%d\n", matched);
             reply = reply_buf;
@@ -1475,6 +1592,7 @@ static void xiaoai_bridge_init(void) {
     }
     pthread_mutex_lock(&g_lock);
     load_hijack_rules_locked();
+    load_bypass_rules_locked();
     pthread_mutex_unlock(&g_lock);
     pthread_t tid;
     pthread_attr_t attr;

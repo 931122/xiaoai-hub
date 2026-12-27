@@ -50,13 +50,16 @@ pub fn build_router(state: HttpState) -> Router {
         .route("/api/netease/send_code", post(api_netease_send_code))
         .route("/api/netease/login", post(api_netease_login))
         .route("/api/hijack", get(api_get_hijack).post(api_update_hijack))
+        .route("/api/bypass", get(api_get_bypass).post(api_update_bypass))
         .route("/api/mode", post(api_set_all_mode))
         .route("/api/speakers/{id}/mode", post(api_set_mode))
         .route(
             "/api/speakers/{id}/partial_hijack",
             post(api_set_partial_hijack),
         )
+        .route("/api/speakers/{id}/llm_bypass", post(api_set_llm_bypass))
         .route("/api/speakers/{id}/hijack/test", post(api_test_hijack))
+        .route("/api/speakers/{id}/bypass/test", post(api_test_bypass))
         .route("/api/speakers/{id}/tts", post(api_tts))
         .route("/api/speakers/{id}/ir", post(api_ir))
         .route("/api/speakers/{id}/ir/learn", post(api_ir_learn))
@@ -198,6 +201,17 @@ pub async fn sync_single_speaker(
             warn!(speaker = %sp.id, ip = %sp.ip, "hijack rule sync skipped: {err:#}");
         }
     }
+    let bypass_rules = cfg.bypass_rules_for_speaker(sp);
+    match client
+        .sync_bypass_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, &bypass_rules)
+        .await
+    {
+        Ok(count) => info!(speaker = %sp.id, ip = %sp.ip, rules = count, "synced llm bypass rules to speaker"),
+        Err(err) => {
+            ok = false;
+            warn!(speaker = %sp.id, ip = %sp.ip, "bypass rule sync skipped: {err:#}");
+        }
+    }
     ok
 }
 
@@ -245,22 +259,32 @@ pub fn spawn_speaker_watchdog(
                         let parsed = parse_status_fields(&st);
                         let was_online = last_online.insert(sp.id.clone(), true).unwrap_or(true);
                         let expected_hijack = cfg.hijack_rules_for_speaker(sp).len();
+                        let expected_bypass = cfg.bypass_rules_for_speaker(sp).len();
                         let nas_mismatch = expected_nas
                             .as_deref()
                             .is_some_and(|exp| parsed.nas.as_deref().is_some_and(|cur| cur != exp));
                         let hijack_mismatch = parsed
                             .hijack_count
                             .is_some_and(|cur| cur != expected_hijack);
+                        let bypass_mismatch = parsed
+                            .bypass_count
+                            .is_some_and(|cur| cur != expected_bypass);
                         let mode_mismatch = cfg
                             .desired_mode_for(sp)
                             .is_some_and(|want| parsed.mode.as_deref() != Some(want));
 
-                        if !was_online || nas_mismatch || hijack_mismatch || mode_mismatch {
+                        if !was_online
+                            || nas_mismatch
+                            || hijack_mismatch
+                            || bypass_mismatch
+                            || mode_mismatch
+                        {
                             info!(
                                 speaker = %sp.id,
                                 was_online,
                                 nas_mismatch,
                                 hijack_mismatch,
+                                bypass_mismatch,
                                 mode_mismatch,
                                 "speaker state drifted or recovered; auto-resyncing"
                             );
@@ -270,7 +294,7 @@ pub fn spawn_speaker_watchdog(
                                         &sp.id,
                                         "SYNC",
                                         format!(
-                                            "检测到音箱重启或状态漂移，已自动恢复回调与 {expected_hijack} 条劫持规则"
+                                            "检测到音箱重启或状态漂移，已自动恢复回调（劫持 {expected_hijack} 条 / 放行 {expected_bypass} 条）"
                                         ),
                                     )
                                     .await;
@@ -760,6 +784,178 @@ async fn api_test_hijack(
     }
 }
 
+async fn api_get_bypass(State(state): State<HttpState>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let effective = cfg.effective_bypass_rules();
+    let mut speakers = Vec::new();
+    for sp in &cfg.speakers {
+        let live = state
+            .speaker_client
+            .list_bypass_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token)
+            .await
+            .unwrap_or_else(|e| format!("offline: {e}"));
+        speakers.push(json!({"id": sp.id, "ip": sp.ip, "live": live}));
+    }
+    Json(json!({
+        "ok": true,
+        "config": cfg.llm_bypass,
+        "effective_count": effective.len(),
+        "effective_rules": effective,
+        "speakers": speakers,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateBypassReq {
+    enabled: Option<bool>,
+    rules: Option<Vec<String>>,
+    persist: Option<bool>,
+}
+
+async fn api_update_bypass(
+    State(state): State<HttpState>,
+    Json(req): Json<UpdateBypassReq>,
+) -> impl IntoResponse {
+    let cfg = {
+        let mut guard = state.config.write().await;
+        if let Some(v) = req.enabled {
+            guard.llm_bypass.enabled = v;
+        }
+        if let Some(v) = req.rules {
+            guard.llm_bypass.rules = v;
+        }
+        guard.clone()
+    };
+    if req.persist.unwrap_or(false) {
+        state
+            .suppress_reload_until_ms
+            .store(now_millis() + 2000, Ordering::Relaxed);
+        if let Err(err) = cfg.save_atomic(&state.config_path) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": err.to_string()})),
+            );
+        }
+    }
+    let effective = cfg.effective_bypass_rules();
+    let mut results = Vec::new();
+    for sp in &cfg.speakers {
+        let rules = cfg.bypass_rules_for_speaker(sp);
+        let r = state
+            .speaker_client
+            .sync_bypass_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, &rules)
+            .await;
+        results.push(match r {
+            Ok(count) => json!({"id": sp.id, "ok": true, "synced": count}),
+            Err(e) => json!({"id": sp.id, "ok": false, "error": e.to_string()}),
+        });
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "effective_count": effective.len(),
+            "effective_rules": effective,
+            "results": results,
+        })),
+    )
+}
+
+async fn api_set_llm_bypass(
+    State(state): State<HttpState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<PartialHijackReq>,
+) -> impl IntoResponse {
+    let (cfg, sp) = {
+        let mut guard = state.config.write().await;
+        let Some(sp_mut) = guard.speakers.iter_mut().find(|s| s.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"ok": false, "error": "speaker not found"})),
+            );
+        };
+        sp_mut.llm_bypass = req.enabled;
+        let sp_clone = sp_mut.clone();
+        if req.enabled {
+            guard.llm_bypass.enabled = true;
+        }
+        (guard.clone(), sp_clone)
+    };
+    state
+        .suppress_reload_until_ms
+        .store(now_millis() + 2000, Ordering::Relaxed);
+    if let Err(err) = cfg.save_atomic(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": err.to_string()})),
+        );
+    }
+    let rules = cfg.bypass_rules_for_speaker(&sp);
+    match state
+        .speaker_client
+        .sync_bypass_rules(&sp.ip, sp.ctrl_port, &cfg.server.bridge_token, &rules)
+        .await
+    {
+        Ok(synced) => {
+            state
+                .events
+                .push(
+                    &sp.id,
+                    "CONFIG",
+                    if req.enabled {
+                        format!("开启全量文字模式下的原厂放行（{synced} 条规则）")
+                    } else {
+                        "关闭原厂放行（100% 全量文字劫持）".to_string()
+                    },
+                )
+                .await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "id": sp.id,
+                    "llm_bypass": req.enabled,
+                    "synced": synced,
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        ),
+    }
+}
+
+async fn api_test_bypass(
+    State(state): State<HttpState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<HijackTestReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(sp) = cfg.find_speaker_by_id(&id).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"ok": false, "error": "speaker not found"})),
+        );
+    };
+    let token = cfg.server.bridge_token.clone();
+    drop(cfg);
+    match state
+        .speaker_client
+        .test_bypass(&sp.ip, sp.ctrl_port, &token, &req.text)
+        .await
+    {
+        Ok(matched) => (
+            StatusCode::OK,
+            Json(json!({"ok": true, "text": req.text, "matched": matched})),
+        ),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        ),
+    }
+}
+
 async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
     let mut results = Vec::new();
@@ -768,12 +964,19 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             .speaker_client
             .send_cmd(&s.ip, s.ctrl_port, &cfg.server.bridge_token, "STATUS")
             .await;
-        let (online, status, mode, hijack_count, nas) = match raw {
+        let (online, status, mode, hijack_count, bypass_count, nas) = match raw {
             Ok(st) => {
                 let parsed = parse_status_fields(&st);
-                (true, st, parsed.mode, parsed.hijack_count, parsed.nas)
+                (
+                    true,
+                    st,
+                    parsed.mode,
+                    parsed.hijack_count,
+                    parsed.bypass_count,
+                    parsed.nas,
+                )
             }
-            Err(e) => (false, format!("offline: {e}"), None, None, None),
+            Err(e) => (false, format!("offline: {e}"), None, None, None, None),
         };
         let music = state.music.status(&s.id).await;
         results.push(json!({
@@ -786,6 +989,8 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             "mode": mode,
             "partial_hijack": s.partial_hijack,
             "hijack_count": hijack_count,
+            "llm_bypass": s.llm_bypass,
+            "bypass_count": bypass_count,
             "nas": nas,
             "status": status,
             "music": music,
@@ -798,6 +1003,7 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
 struct ParsedStatus {
     mode: Option<String>,
     hijack_count: Option<usize>,
+    bypass_count: Option<usize>,
     nas: Option<String>,
 }
 
@@ -808,6 +1014,8 @@ fn parse_status_fields(status: &str) -> ParsedStatus {
             out.mode = Some(v.to_string());
         } else if let Some(v) = part.strip_prefix("hijack=") {
             out.hijack_count = v.parse().ok();
+        } else if let Some(v) = part.strip_prefix("bypass=") {
+            out.bypass_count = v.parse().ok();
         } else if let Some(v) = part.strip_prefix("nas=") {
             out.nas = Some(v.to_string());
         }
@@ -1516,10 +1724,11 @@ mod tests {
     #[test]
     fn parses_status_fields_including_nas() {
         let st = parse_status_fields(
-            "OK mode=native speech_fd=9 codec=pcm16 turn=3 hijack=10 nas=10.0.0.8:19528",
+            "OK mode=native speech_fd=9 codec=pcm16 turn=3 hijack=10 bypass=5 nas=10.0.0.8:19528",
         );
         assert_eq!(st.mode.as_deref(), Some("native"));
         assert_eq!(st.hijack_count, Some(10));
+        assert_eq!(st.bypass_count, Some(5));
         assert_eq!(st.nas.as_deref(), Some("10.0.0.8:19528"));
     }
 
