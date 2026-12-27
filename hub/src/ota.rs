@@ -400,12 +400,23 @@ impl OtaManager {
         }
         let downloads_dir = self.resolve_work_dir(cfg).join("downloads");
         fs::create_dir_all(&downloads_dir).await?;
-        let mut safe_name = sanitize_filename(filename);
-        if !safe_name.ends_with(".bin") {
-            safe_name.push_str(".bin");
+        let sha = sha256_bytes(bytes);
+        let safe_raw = sanitize_filename(filename);
+        let stem = safe_raw.strip_suffix(".bin").unwrap_or(&safe_raw);
+        let unique_name = format!("{}_{}.bin", stem, &sha[..12]);
+        let dst = downloads_dir.join(&unique_name);
+        if !dst.is_file() {
+            let tmp = downloads_dir.join(format!(
+                ".{}.{}.part",
+                unique_name,
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            fs::write(&tmp, bytes).await?;
+            fs::rename(&tmp, &dst).await?;
         }
-        let dst = downloads_dir.join(safe_name);
-        fs::write(&dst, bytes).await?;
         Ok(dst)
     }
 
@@ -420,7 +431,25 @@ impl OtaManager {
             bail!("OTA 重打包服务已在配置中禁用");
         }
         let source_sha256 = sha256_bytes(bytes);
-        // Fast path: reuse cached patched rootfs for the exact same official .bin.
+        if let Some(hit) = self.find_cached_by_source_sha(cfg, &source_sha256).await {
+            return Ok(hit);
+        }
+
+        let bin_path = self.save_uploaded_bin(cfg, filename, bytes).await?;
+        let info = self.repack_bin_file(cfg, &bin_path, None).await?;
+        let rootfs_path = self
+            .resolve_work_dir(cfg)
+            .join("builds")
+            .join(&info.id)
+            .join("root-patched.squashfs");
+        Ok((info, rootfs_path))
+    }
+
+    async fn find_cached_by_source_sha(
+        &self,
+        cfg: &OtaConfig,
+        source_sha256: &str,
+    ) -> Option<(OtaBuildInfo, PathBuf)> {
         for existing in self.list_builds(cfg).await {
             if existing.source_sha256 == source_sha256 {
                 let p = self
@@ -433,21 +462,13 @@ impl OtaManager {
                         build_id = %existing.id,
                         model = %existing.model,
                         version = %existing.version,
-                        "reusing cached patched OTA rootfs for speaker"
+                        "reusing cached patched OTA rootfs"
                     );
-                    return Ok((existing, p));
+                    return Some((existing, p));
                 }
             }
         }
-
-        let bin_path = self.save_uploaded_bin(cfg, filename, bytes).await?;
-        let info = self.repack_bin_file(cfg, &bin_path, None).await?;
-        let rootfs_path = self
-            .resolve_work_dir(cfg)
-            .join("builds")
-            .join(&info.id)
-            .join("root-patched.squashfs");
-        Ok((info, rootfs_path))
+        None
     }
 
     async fn download_firmware(
@@ -555,6 +576,11 @@ impl OtaManager {
             .unwrap_or("firmware.bin")
             .to_string();
         let source_sha256 = sha256_file(bin_path).await?;
+        if ssh_password_override.is_none() {
+            if let Some((cached, _)) = self.find_cached_by_source_sha(cfg, &source_sha256).await {
+                return Ok(cached);
+            }
+        }
         let stem = bin_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -752,7 +778,9 @@ TMP_OUT="${{OUT_ROOTFS}}.part"
 [ -f "$IN_BIN" ] || {{ echo "missing input bin: $IN_BIN" >&2; exit 1; }}
 [ -n "$OUT_ROOTFS" ] || {{ echo "missing output path" >&2; exit 1; }}
 
-rm -f "$HDR_FILE" "$TMP_OUT"
+rm -f "$HDR_FILE" "$TMP_OUT" /tmp/system_upgrade/*.part 2>/dev/null || true
+sync
+echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
 if [ -n "$ADMIN_TOKEN" ]; then
     /usr/bin/curl -fsS --max-time 360 -D "$HDR_FILE" \
         -H "X-Admin-Token: $ADMIN_TOKEN" \
@@ -920,17 +948,50 @@ async fn read_build_env(path: &Path) -> (String, String) {
 }
 
 async fn md5_file(path: &Path) -> anyhow::Result<String> {
-    let bytes = fs::read(path).await?;
-    Ok(format!("{:x}", md5::compute(&bytes)))
+    use tokio::io::AsyncReadExt;
+    let mut f = fs::File::open(path).await?;
+    let mut ctx = md5::Context::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        ctx.consume(&buf[..n]);
+    }
+    Ok(format!("{:x}", ctx.compute()))
 }
 
 async fn sha256_file(path: &Path) -> anyhow::Result<String> {
-    let bytes = fs::read(path).await?;
-    Ok(sha256_bytes(&bytes))
+    use tokio::io::AsyncReadExt;
+    let mut f = fs::File::open(path).await?;
+    let mut hasher = Sha256State::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
 }
 
-/// Self-contained RFC 6234 SHA-256 (avoids extra crate dependencies).
+/// Self-contained streaming RFC 6234 SHA-256 (zero extra crate dependencies, constant 64 KB RAM).
 pub fn sha256_bytes(data: &[u8]) -> String {
+    let mut st = Sha256State::new();
+    st.update(data);
+    st.finalize_hex()
+}
+
+struct Sha256State {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256State {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -943,22 +1004,21 @@ pub fn sha256_bytes(data: &[u8]) -> String {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
 
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+                0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    let mut w = [0u32; 64];
-    for chunk in msg.chunks_exact(64) {
+    fn compress(h: &mut [u32; 8], chunk: &[u8; 64]) {
+        let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
                 chunk[i * 4],
@@ -975,14 +1035,14 @@ pub fn sha256_bytes(data: &[u8]) -> String {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let t1 = hh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(K[i])
+                .wrapping_add(Self::K[i])
                 .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
@@ -1007,11 +1067,51 @@ pub fn sha256_bytes(data: &[u8]) -> String {
         h[7] = h[7].wrapping_add(hh);
     }
 
-    let mut hex = String::with_capacity(64);
-    for word in h {
-        hex.push_str(&format!("{word:08x}"));
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            Self::compress(&mut self.h, &self.buf);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+        let mut chunks = data.chunks_exact(64);
+        for chunk in &mut chunks {
+            let arr: &[u8; 64] = chunk.try_into().unwrap();
+            Self::compress(&mut self.h, arr);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
     }
-    hex
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            Self::compress(&mut self.h, &self.buf);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        Self::compress(&mut self.h, &self.buf);
+
+        let mut hex = String::with_capacity(64);
+        for word in self.h {
+            hex.push_str(&format!("{word:08x}"));
+        }
+        hex
+    }
 }
 
 #[cfg(test)]
@@ -1028,6 +1128,12 @@ mod tests {
             sha256_bytes(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        // Multi-block streaming boundary check (>128 bytes)
+        let mut st = Sha256State::new();
+        st.update(&[b'a'; 50]);
+        st.update(&[b'a'; 50]);
+        st.update(&[b'a'; 50]);
+        assert_eq!(st.finalize_hex(), sha256_bytes(&[b'a'; 150]));
     }
 
     #[test]

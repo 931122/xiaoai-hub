@@ -10,7 +10,7 @@ UID_NUM="$(id -u)"
 case "$ACTION" in
   install)
     mkdir -p "$HOME/Library/LaunchAgents"
-    sed "s|/Users/yxl/tools/xiaoaisound/hub|$HUB_DIR|g" \
+    sed "s|__HUB_DIR__|$HUB_DIR|g" \
       "$HUB_DIR/deploy/com.xiaoai.hub.plist" > "$PLIST_DST"
     launchctl bootout "gui/$UID_NUM/com.xiaoai.hub" >/dev/null 2>&1 || true
     launchctl bootstrap "gui/$UID_NUM" "$PLIST_DST"

@@ -6,12 +6,12 @@
   <string>com.xiaoai.hub</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/yxl/tools/xiaoaisound/hub/target/release/xiaoai-hub</string>
+    <string>__HUB_DIR__/target/release/xiaoai-hub</string>
     <string>--config</string>
-    <string>/Users/yxl/tools/xiaoaisound/hub/config.yaml</string>
+    <string>__HUB_DIR__/config.yaml</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/Users/yxl/tools/xiaoaisound/hub</string>
+  <string>__HUB_DIR__</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>

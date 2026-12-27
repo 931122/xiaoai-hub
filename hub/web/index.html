@@ -1346,6 +1346,9 @@ async function reloadAll() {
     renderFastPaths();
     updateHijackMetric();
     markDirty(false);
+    if (document.getElementById('tab-ota').classList.contains('active')) {
+      loadOtaStatus();
+    }
   } catch (e) {
     document.getElementById('sb-dot').className = 'dot err';
     document.getElementById('sb-status').textContent = '连接失败';

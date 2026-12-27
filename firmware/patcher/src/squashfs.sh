@@ -19,11 +19,23 @@ if [ ! -d "$FIRMWARE" ]; then
     exit 1
 fi
 
-SQUASHFS_INFO=$(file $FIRMWARE/root.squashfs)
-echo "🚗 原始固件信息: $SQUASHFS_INFO"
+SQUASHFS_HDR=$(unsquashfs -s "$FIRMWARE/root.squashfs" 2>/dev/null || true)
+COMPRESSION=$(printf '%s\n' "$SQUASHFS_HDR" | awk '/^Compression[[:space:]]+/ {print $2; exit}')
+BLOCKSIZE=$(printf '%s\n' "$SQUASHFS_HDR" | awk '/^Block size[[:space:]]+/ {print $3; exit}')
 
-COMPRESSION=$(echo "$SQUASHFS_INFO" | grep -o "xz\|gzip\|lzo\|lz4\|zstd compressed" | cut -d' ' -f1)
-BLOCKSIZE=$(echo "$SQUASHFS_INFO" | grep -o "blocksize: [0-9]* bytes" | cut -d' ' -f2)
+if [ -z "$COMPRESSION" ] || [ -z "$BLOCKSIZE" ]; then
+    SQUASHFS_INFO=$(file "$FIRMWARE/root.squashfs")
+    echo "原始固件信息: $SQUASHFS_INFO"
+    COMPRESSION=${COMPRESSION:-$(echo "$SQUASHFS_INFO" | grep -o "xz\|gzip\|lzo\|lz4\|zstd compressed" | cut -d' ' -f1)}
+    BLOCKSIZE=${BLOCKSIZE:-$(echo "$SQUASHFS_INFO" | grep -o "blocksize: [0-9]* bytes" | cut -d' ' -f2)}
+else
+    echo "原始固件信息: compression=$COMPRESSION blocksize=$BLOCKSIZE"
+fi
+
+if [ -z "$COMPRESSION" ] || [ -z "$BLOCKSIZE" ]; then
+    echo "无法解析 root.squashfs 压缩参数 (compression=$COMPRESSION, blocksize=$BLOCKSIZE)" >&2
+    exit 1
+fi
 
 echo "🔥 使用原始参数重新打包固件..."
 find squashfs-root -name '*.orig' -type f -delete

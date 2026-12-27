@@ -50,9 +50,15 @@ fetch_repo alsa-lib https://github.com/alsa-project/alsa-lib.git v1.2.12
 
 if [ "${1:-}" = "--clean" ]; then
   rm -rf "$BUILD_DIR" "$SYSROOT" "$OUT_BIN"
+elif [ -f "$BUILD_DIR/.root_dir" ] && [ "$(cat "$BUILD_DIR/.root_dir" 2>/dev/null || true)" != "$ROOT_DIR" ]; then
+  echo "=== Detected directory move; cleaning stale autotools/cmake cache ==="
+  rm -rf "$BUILD_DIR" "$SYSROOT"
+elif [ -d "$BUILD_DIR/shairport-sync/.deps" ] && [ ! -f "$BUILD_DIR/.root_dir" ]; then
+  rm -rf "$BUILD_DIR" "$SYSROOT"
 fi
 
 mkdir -p "$BUILD_DIR/bin" "$SYSROOT/include" "$SYSROOT/lib"
+printf '%s\n' "$ROOT_DIR" > "$BUILD_DIR/.root_dir"
 
 # Create Zig cross-compiler wrappers for autotools & cmake
 cat > "$BUILD_DIR/bin/arm-cc" <<EOF
@@ -77,16 +83,68 @@ export CC="$BUILD_DIR/bin/arm-cc"
 export CXX="$BUILD_DIR/bin/arm-cxx"
 export AR="$BUILD_DIR/bin/arm-ar"
 export RANLIB="$BUILD_DIR/bin/arm-ranlib"
-export LIBTOOLIZE=glibtoolize
+if command -v glibtoolize >/dev/null 2>&1; then
+  export LIBTOOLIZE=glibtoolize
+elif command -v libtoolize >/dev/null 2>&1; then
+  export LIBTOOLIZE=libtoolize
+fi
+
+find_tool() {
+  for cand in "$@"; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      command -v "$cand"
+      return 0
+    fi
+    if [ -x "$cand" ]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+NM_TOOL="$(find_tool llvm-nm /opt/homebrew/opt/llvm/bin/llvm-nm /usr/local/opt/llvm/bin/llvm-nm nm)"
+STRIP_TOOL="$(find_tool llvm-strip /opt/homebrew/opt/llvm/bin/llvm-strip /usr/local/opt/llvm/bin/llvm-strip || true)"
+READELF_TOOL="$(find_tool llvm-readelf /opt/homebrew/opt/llvm/bin/llvm-readelf /usr/local/opt/llvm/bin/llvm-readelf readelf || true)"
 
 # 1. Stage target dynamic libs shared identically by LX06 & OH2P + dns_sd.h
 echo "=== [1/6] Staging ALSA + dns_sd libs ==="
-SDK_DIR="$(xcrun --show-sdk-path)"
-cp "$SDK_DIR/usr/include/dns_sd.h" "$SYSROOT/include/dns_sd.h"
+if command -v xcrun >/dev/null 2>&1 && [ -f "$(xcrun --show-sdk-path 2>/dev/null)/usr/include/dns_sd.h" ]; then
+  cp "$(xcrun --show-sdk-path)/usr/include/dns_sd.h" "$SYSROOT/include/dns_sd.h"
+elif [ -f /usr/include/dns_sd.h ]; then
+  cp /usr/include/dns_sd.h "$SYSROOT/include/dns_sd.h"
+else
+  cat > "$SYSROOT/include/dns_sd.h" <<'EOF'
+#ifndef _DNS_SD_H
+#define _DNS_SD_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct _DNSServiceRef_t *DNSServiceRef;
+typedef uint32_t DNSServiceFlags;
+typedef int32_t DNSServiceErrorType;
+#define kDNSServiceErr_NoError 0
+#define kDNSServiceInterfaceIndexAny 0
+typedef void (*DNSServiceRegisterReply)(
+    DNSServiceRef sdRef, DNSServiceFlags flags, DNSServiceErrorType errorCode,
+    const char *name, const char *regtype, const char *domain, void *context);
+DNSServiceErrorType DNSServiceRegister(
+    DNSServiceRef *sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
+    const char *name, const char *regtype, const char *domain, const char *host,
+    uint16_t port, uint16_t txtLen, const void *txtRecord,
+    DNSServiceRegisterReply callBack, void *context);
+void DNSServiceRefDeallocate(DNSServiceRef sdRef);
+#ifdef __cplusplus
+}
+#endif
+#endif
+EOF
+fi
 # LX06/OH2P's /usr/lib/libdns_sd.so lacks DT_SONAME, which would leak host paths into DT_NEEDED.
 # Build a link-time stub exporting the exact symbols from LX06's libdns_sd.so with DT_SONAME=libdns_sd.so.
 {
-  /usr/local/opt/llvm/bin/llvm-nm -D --defined-only "$LX06_LIB/libdns_sd.so" \
+  "$NM_TOOL" -D --defined-only "$LX06_LIB/libdns_sd.so" \
     | awk '$2 == "T" { printf "void %s(void) {}\n", $3 }'
 } > "$BUILD_DIR/dns_sd_stub.c"
 "$CC" -shared -fPIC -Wl,-soname,libdns_sd.so "$BUILD_DIR/dns_sd_stub.c" -o "$SYSROOT/lib/libdns_sd.so"
@@ -114,6 +172,8 @@ if [ ! -f "$SYSROOT/include/alsa/asoundlib.h" ]; then
     --disable-rawmidi \
     --disable-hwdep \
     --disable-seq
+  # Clean any dangling symlinks left inside alsa-lib/include by a prior out-of-tree build.
+  rm -f "$SRC_DIR/alsa-lib/include/asoundlib.h" "$SRC_DIR/alsa-lib/include/version.h"
   make -C include install
 fi
 
@@ -241,9 +301,15 @@ LIBS="-lmbedtls -lmbedx509 -lmbedcrypto -lpthread -lm -lrt -ldl" \
 
 make -j"$NCPU"
 cp "$BUILD_DIR/shairport-sync/shairport-sync" "$OUT_BIN"
-/usr/local/opt/llvm/bin/llvm-strip --strip-all "$OUT_BIN"
+if [ -n "$STRIP_TOOL" ]; then
+  "$STRIP_TOOL" --strip-all "$OUT_BIN"
+else
+  "$ZIG" objcopy --strip-all "$OUT_BIN" "$OUT_BIN.stripped" && mv "$OUT_BIN.stripped" "$OUT_BIN"
+fi
 
 echo "=== Build complete ==="
 ls -lh "$OUT_BIN"
 file "$OUT_BIN"
-/usr/local/opt/llvm/bin/llvm-readelf -d "$OUT_BIN" | grep NEEDED || true
+if [ -n "$READELF_TOOL" ]; then
+  "$READELF_TOOL" -d "$OUT_BIN" | grep NEEDED || true
+fi

@@ -179,7 +179,7 @@ music:
   local:
     enabled: true
     directories:
-      - "/Users/yxl/Music"
+      - "/path/to/music"
   # 来源 2：Navidrome / Subsonic API
   navidrome:
     enabled: false
