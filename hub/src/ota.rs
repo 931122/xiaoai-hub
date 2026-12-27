@@ -756,11 +756,15 @@ impl OtaManager {
 
 pub fn render_speaker_ota_hook_script(public_base_url: &str, admin_token: &str) -> String {
     let base = public_base_url.trim().trim_end_matches('/');
-    let endpoint = if base.is_empty() {
+    let fallback_endpoint = if base.is_empty() {
         "http://127.0.0.1:8080/api/ota/repack".to_string()
     } else {
         format!("{base}/api/ota/repack")
     };
+    let http_port = url::Url::parse(base)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+        .unwrap_or(8080);
     let token_escaped = admin_token.trim().replace('\'', "'\\''");
     format!(
         r#"#!/bin/sh
@@ -770,7 +774,13 @@ set -eu
 
 IN_BIN="${{1:-}}"
 OUT_ROOTFS="${{3:-}}"
-HUB_URL="{endpoint}"
+HUB_URL="{fallback_endpoint}"
+if [ -s /tmp/xiaoai_bridge_nas ]; then
+    LIVE_IP=$(awk -F: '{{print $1; exit}}' /tmp/xiaoai_bridge_nas 2>/dev/null || true)
+    if [ -n "$LIVE_IP" ] && [ "$LIVE_IP" != "unset" ]; then
+        HUB_URL="http://${{LIVE_IP}}:{http_port}/api/ota/repack"
+    fi
+fi
 ADMIN_TOKEN='{token_escaped}'
 HDR_FILE="/tmp/ota-repack.hdr"
 TMP_OUT="${{OUT_ROOTFS}}.part"

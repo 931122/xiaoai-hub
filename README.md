@@ -177,13 +177,12 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 
 ## 固件 OTA 升级（免拆免插线保留 Root）
 
-本仓库的 `03-ota.patch` 采用**安全默认锁定 + 钩子接管**机制：
-1. **默认状态**：音箱不存在 `/data/ota-hook.sh`，原厂 `ota` / `flash.sh` / `boardupgrade.sh` 均会被安全拦截，防止小米后台静默推送更新导致丢失 SSH。
+本仓库的 `03-ota.patch` 采用**安全默认禁用 + Web 一键开启 OTA**机制：
+1. **默认禁用升级**：音箱默认不存在 `/data/ota-hook.sh`，原厂 `ota` / `flash.sh` / `boardupgrade.sh` 均会被安全拦截，防止小米后台静默推送更新导致丢失 SSH。
 2. **需要升级时**：
-   - 保持 `xiaoai-hub` 运行（宿主机需具备 `python3`、`unsquashfs`、`mksquashfs`、`node`、`patch`、`openssl`，Web 控制台「固件与 OTA」页面会实时检测）。
-   - 在音箱 SSH 执行：`/data/init.sh ota-hook enable http://<Hub局域网IP>:8080 [admin_token]`。
-   - 触发原厂 OTA 或执行 `flash.sh <官方.bin>`：音箱会先刷入新内核到非活动槽位，随后将官方 `.bin` 上传到 `xiaoai-hub` 的 `POST /api/ota/repack`；Hub 自动解包、打齐 4 份补丁（含 `03-ota` 与 `/data/init.sh`）、校验 root 密码哈希与 40 MB 分区上限并流式返回 `root-patched.squashfs`；音箱核对 `X-OTA-SHA256` 一致后写入非活动 rootfs 分区并切换 `boot_part` 重启。
-   - 升级完成后建议执行 `/data/init.sh ota-hook disable` 重新锁定原厂 OTA。
+   - 在 Web 控制台 `http://127.0.0.1:8080` → **「固件与 OTA」** 直接点击对应音箱的 **「开启 OTA」**（无需登录 SSH 手动配置；也可以在音箱执行 `/data/init.sh ota-hook enable ...`）。
+   - 触发原厂 OTA 或执行 `flash.sh <官方.bin>`：音箱会先把官方 `.bin` 上传到 `xiaoai-hub` 的 `POST /api/ota/repack`；Hub 自动解包校验、打齐 4 份补丁（含 `03-ota` 与 `/data/init.sh`）、校验 root 密码哈希与 40 MB 分区上限并流式传回 `root-patched.squashfs`；音箱核对 `X-OTA-SHA256` 一致后继续原厂升级流程写入非活动槽位并切换重启。
+   - 升级完成后在网页点一下 **「禁用升级」** 即可重新锁定。
 
 ---
 
@@ -195,7 +194,7 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 - 文字劫持与放行：`GET|POST /api/hijack`、`POST /api/speakers/{id}/partial_hijack`、`POST /api/speakers/{id}/hijack/test`、`GET|POST /api/bypass`、`POST /api/speakers/{id}/llm_bypass`、`POST /api/speakers/{id}/bypass/test`
 - 红外控制与学习：`POST /api/speakers/{id}/ir`、`POST /api/speakers/{id}/ir/learn`、`GET /api/speakers/{id}/ir/last`
 - 音乐与 MCP：`GET|POST /api/speakers/{id}/music`、`POST /api/music/rescan`、`GET /api/mcp/tools`、`POST /api/mcp/refresh`
-- 固件与 OTA：`GET /api/ota/status`、`GET /api/ota/check?model=LX06`、`POST /api/ota/build`、`POST /api/ota/upload`、`POST /api/ota/repack`、`GET /api/ota/hook-script`、`GET /api/ota/builds/{id}/{file}`
+- 固件与 OTA：`POST /api/speakers/{id}/ota_hook`、`GET /api/ota/status`、`GET /api/ota/check?model=LX06`、`POST /api/ota/build`、`POST /api/ota/upload`、`POST /api/ota/repack`、`GET /api/ota/hook-script`、`GET /api/ota/builds/{id}/{file}`
 
 ---
 

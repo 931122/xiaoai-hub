@@ -1157,69 +1157,55 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">官方固件查询与补丁重打包</h2>
-              <p class="card-desc">自动解包小米官方 OTA 固件，应用 SSH / Root / OTA 钩子 / 开机自启补丁并重新打包为可刷入镜像</p>
+              <h2 class="card-title">音箱 OTA 升级控制</h2>
+              <p class="card-desc">默认禁用原厂升级以防丢失 Root；开启后音箱触发小米官方 OTA 时将自动上传本服务打补丁，校验通过后回传继续升级</p>
             </div>
-            <button class="btn sm" onclick="loadOtaStatus()">刷新状态</button>
+            <div class="row">
+              <span id="ota-ready-pill" class="tag">检测中</span>
+              <button class="btn sm" onclick="loadOtaStatus()">刷新</button>
+            </div>
           </div>
-          <div class="card-body">
-            <div class="grid-2" style="margin-bottom:14px;">
-              <div class="sub-panel">
-                <h4>方式一：拉取小米官方最新固件</h4>
-                <div class="row" style="margin-bottom:10px;">
-                  <select id="ota-model" style="width:190px;">
-                    <option value="LX06">LX06（小爱音箱 Pro）</option>
-                    <option value="OH2P">OH2P（Xiaomi 智能音箱 Pro）</option>
-                  </select>
-                  <button class="btn sm" onclick="checkOfficialOta()">查询最新版本</button>
-                  <button class="btn sm primary" id="btn-ota-official-build" onclick="startOfficialOtaBuild()">下载并重打包</button>
-                </div>
-                <div id="ota-official-info" class="muted">点击“查询最新版本”获取官方固件版本、大小、MD5 与下载地址（无需小米账号）。</div>
-              </div>
-              <div class="sub-panel">
-                <h4>方式二：上传本地官方 .bin 固件</h4>
-                <div class="row" style="margin-bottom:10px;">
-                  <input type="file" id="ota-file-input" accept=".bin" style="max-width:260px;padding:4px;" />
-                  <button class="btn sm primary" id="btn-ota-upload" onclick="uploadOtaBin()">上传并重打包</button>
-                </div>
-                <div class="muted">自动识别 mico_version 机型与版本号，校验分区大小上限（40 MB）和 /etc/shadow 密码哈希。</div>
-              </div>
-            </div>
-
-            <div class="sub-panel" style="margin-bottom:14px;">
-              <div class="row-between" style="margin-bottom:8px;">
-                <h4 style="margin:0;">打包任务状态</h4>
-                <span id="ota-job-badge" class="tag">空闲</span>
-              </div>
-              <div id="ota-job-msg" class="muted" style="margin-bottom:8px;">尚无运行中的任务</div>
-              <pre id="ota-job-log" class="mono" style="margin:0;max-height:200px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;white-space:pre-wrap;word-break:break-all;display:none;"></pre>
-            </div>
-
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>音箱设备</th>
+                  <th style="width:170px;">型号 / 当前固件</th>
+                  <th style="width:150px;">OTA 状态</th>
+                  <th style="width:140px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="ota-speakers-tbody">
+                <tr><td colspan="4" class="muted">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card-body" style="border-top:1px solid var(--border);">
             <details class="adv">
-              <summary>OTA 打包环境与高级设置</summary>
+              <summary>打包服务高级设置</summary>
               <div class="adv-body">
-                <div id="ota-tools-row" class="row" style="margin-bottom:12px;gap:6px;"></div>
                 <div class="grid-3">
                   <div class="field">
-                    <label>启用 OTA 打包服务</label>
-                    <label class="check-row"><input type="checkbox" id="ota-enabled" onchange="markDirty()" />允许 Web 与音箱钩子触发重打包</label>
+                    <label>服务端重打包开关</label>
+                    <label class="check"><input type="checkbox" id="ota-enabled" onchange="markDirty()" /> 允许响应音箱 OTA 打包请求</label>
                   </div>
                   <div class="field">
-                    <label>补丁工具目录（patcher_dir）</label>
+                    <label>补丁工具目录</label>
                     <input type="text" id="ota-patcher-dir" oninput="markDirty()" placeholder="../firmware/patcher" />
                   </div>
                   <div class="field">
-                    <label>产物缓存目录（work_dir）</label>
+                    <label>产物缓存目录</label>
                     <input type="text" id="ota-work-dir" oninput="markDirty()" placeholder="./data/ota" />
                   </div>
                 </div>
-                <div class="field" style="max-width:360px;">
-                  <label>打包写入的 SSH root 密码（可选）</label>
-                  <div class="secret-wrap">
-                    <input type="password" id="ota-ssh-pass" oninput="markDirty()" placeholder="留空则沿用 firmware/patcher/.env 中的 SSH_PASSWORD" />
+                <div class="field" style="max-width:360px;margin-top:8px;">
+                  <label>写入补丁固件的 SSH root 密码（可选）</label>
+                  <div class="row">
+                    <input type="password" id="ota-ssh-pass" class="grow" oninput="markDirty()" placeholder="留空沿用 firmware/patcher/.env" />
                     <button type="button" class="btn sm" onclick="toggleSecret('ota-ssh-pass')">显示</button>
                   </div>
                 </div>
+                <div id="ota-tools-row" class="row" style="margin-top:10px;gap:6px;"></div>
               </div>
             </details>
           </div>
@@ -1228,51 +1214,43 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">已打包固件产物</h2>
-              <p class="card-desc">可直接下载 root-patched.squashfs 与配套内核用于 USB 刷机，或由音箱 OTA 钩子命中缓存秒级下发</p>
+              <h2 class="card-title">手动制作补丁固件</h2>
+              <p class="card-desc">用于首次 USB 刷机或提前预打包缓存；已开启 OTA 的音箱会自动复用同版本缓存，无需手动打包</p>
             </div>
           </div>
-          <div class="table-wrap">
+          <div class="card-body">
+            <div class="row" style="gap:10px;flex-wrap:wrap;">
+              <select id="ota-model" style="width:190px;">
+                <option value="LX06">LX06（小爱音箱 Pro）</option>
+                <option value="OH2P">OH2P（Xiaomi 智能音箱 Pro）</option>
+              </select>
+              <button class="btn sm primary" id="btn-ota-official-build" onclick="startOfficialOtaBuild()">拉取官方最新并打包</button>
+              <span class="muted" style="margin:0 4px;">或</span>
+              <input type="file" id="ota-file-input" accept=".bin" style="max-width:230px;padding:4px;" />
+              <button class="btn sm" id="btn-ota-upload" onclick="uploadOtaBin()">上传本地 .bin 打包</button>
+            </div>
+
+            <div id="ota-job-box" class="sub-panel" style="display:none;margin-top:12px;">
+              <div class="row-between">
+                <span id="ota-job-msg" style="font-size:13px;"></span>
+                <span id="ota-job-badge" class="tag">空闲</span>
+              </div>
+              <pre id="ota-job-log" class="mono" style="margin:8px 0 0;max-height:180px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;white-space:pre-wrap;word-break:break-all;display:none;"></pre>
+            </div>
+          </div>
+          <div id="ota-builds-wrap" class="table-wrap" style="border-top:1px solid var(--border);display:none;">
             <table>
               <thead>
                 <tr>
                   <th style="width:76px;">机型</th>
                   <th style="width:96px;">版本</th>
-                  <th style="width:90px;">rootfs 大小</th>
-                  <th>SHA256</th>
+                  <th style="width:96px;">rootfs 大小</th>
                   <th style="width:155px;">构建时间</th>
-                  <th style="width:210px;">操作</th>
+                  <th>操作</th>
                 </tr>
               </thead>
-              <tbody id="ota-builds-tbody">
-                <tr><td colspan="6" class="muted">暂无打包产物</td></tr>
-              </tbody>
+              <tbody id="ota-builds-tbody"></tbody>
             </table>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">音箱端 OTA 自动保留 Root 钩子</h2>
-              <p class="card-desc">补丁固件默认未创建 /data/ota-hook.sh（自动阻止原厂静默升级）；启用后原厂 OTA 将经由本服务自动补丁并校验 SHA256 后刷入非活动槽位</p>
-            </div>
-            <button class="btn sm" onclick="previewOtaHook()">查看钩子脚本</button>
-          </div>
-          <div class="card-body">
-            <div class="grid-2">
-              <div class="sub-panel">
-                <h4>在音箱 SSH 中启用 OTA 钩子</h4>
-                <div class="mono" id="ota-cmd-enable" style="background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;word-break:break-all;margin-bottom:8px;">-</div>
-                <button class="btn sm" onclick="copyOtaCmd('ota-cmd-enable')">复制启用命令</button>
-              </div>
-              <div class="sub-panel">
-                <h4>升级完成后锁定原厂 OTA（推荐）</h4>
-                <div class="mono" id="ota-cmd-disable" style="background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;word-break:break-all;margin-bottom:8px;">/data/init.sh ota-hook disable</div>
-                <button class="btn sm" onclick="copyOtaCmd('ota-cmd-disable')">复制锁定命令</button>
-              </div>
-            </div>
-            <pre id="ota-hook-preview" class="mono" style="display:none;margin:12px 0 0;max-height:240px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;white-space:pre;"></pre>
           </div>
         </div>
       </section>
@@ -1316,7 +1294,6 @@ const tabTitles = {
 };
 
 let otaPollTimer = null;
-let lastOfficialOta = null;
 
 function switchTab(tab) {
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -2508,29 +2485,80 @@ function fmtMB(bytes) {
   return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
+function renderOtaSpeakers() {
+  const tbody = document.getElementById('ota-speakers-tbody');
+  if (!tbody) return;
+  if (!liveSpeakers.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">暂无已绑定音箱，请先在「设备与控制」扫描并连接音箱。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = liveSpeakers.map(sp => {
+    const hw = [sp.model || '-', sp.rom || ''].filter(Boolean).join(' · ');
+    const enabled = sp.ota_hook === true;
+    const statusHtml = !sp.online
+      ? '<span class="tag err">离线</span>'
+      : enabled
+        ? '<span class="tag ok">允许保留 Root 升级</span>'
+        : '<span class="tag">已禁用原厂升级</span>';
+    const btnHtml = !sp.online
+      ? '<span class="muted">-</span>'
+      : enabled
+        ? `<button class="btn sm" onclick="toggleSpeakerOtaHook('${esc(sp.id)}', false)">禁用升级</button>`
+        : `<button class="btn sm primary" onclick="toggleSpeakerOtaHook('${esc(sp.id)}', true)">开启 OTA</button>`;
+    return `
+      <tr>
+        <td><strong>${esc(sp.name)}</strong> <span class="muted">${esc(sp.room || sp.id)}</span></td>
+        <td class="mono muted">${esc(hw)}</td>
+        <td>${statusHtml}</td>
+        <td>${btnHtml}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function toggleSpeakerOtaHook(id, enabled) {
+  try {
+    await api(`/api/speakers/${encodeURIComponent(id)}/ota_hook`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled })
+    });
+    toast(enabled ? `${id} 已开启保留 Root OTA 升级` : `${id} 已禁用原厂 OTA 升级`);
+    await reloadAll();
+    await loadOtaStatus();
+  } catch (e) {
+    toast('设置失败：' + e.message, true);
+  }
+}
+
 async function loadOtaStatus() {
   try {
-    const r = await api('/api/ota/status');
+    const [r, spRes] = await Promise.all([api('/api/ota/status'), api('/api/speakers')]);
+    liveSpeakers = spRes.speakers || [];
+    renderOtaSpeakers();
+
     const o = r.ota;
-    const base = (r.public_base_url || window.location.origin).replace(/\/+$/, '');
-    const tokHint = r.admin_token_enabled ? ' <你的admin_token>' : '';
-    document.getElementById('ota-cmd-enable').textContent = `/data/init.sh ota-hook enable ${base}${tokHint}`;
+    const readyPill = document.getElementById('ota-ready-pill');
+    const ready = !!(o.enabled && o.tools && o.tools.ready);
+    readyPill.className = 'tag ' + (ready ? 'ok' : 'warn');
+    readyPill.textContent = !o.enabled ? '重打包已暂停' : (ready ? '打包服务就绪' : '缺少打包依赖');
 
     const toolsRow = document.getElementById('ota-tools-row');
     const tmap = (o.tools && o.tools.tools) || {};
-    const items = [['patcher脚本', !!(o.tools && o.tools.patcher_exists)], ...Object.entries(tmap)];
+    const items = [['patcher', !!(o.tools && o.tools.patcher_exists)], ...Object.entries(tmap)];
     toolsRow.innerHTML = items.map(([k, ok]) =>
-      `<span class="tag ${ok ? 'ok' : 'err'}">${esc(k)}: ${ok ? '就绪' : '缺失'}</span>`
-    ).join('') + `<span class="tag ${o.ssh_password_configured ? 'ok' : 'warn'}">SSH密码: ${o.ssh_password_configured ? '已配置' : '默认 open-xiaoai'}</span>`;
+      `<span class="tag ${ok ? 'ok' : 'err'}">${esc(k)}: ${ok ? 'OK' : '缺'}</span>`
+    ).join('') + `<span class="tag ${o.ssh_password_configured ? 'ok' : 'warn'}">SSH密码: ${o.ssh_password_configured ? '已配置' : '默认'}</span>`;
 
     const j = o.job || {};
+    const box = document.getElementById('ota-job-box');
     const badge = document.getElementById('ota-job-badge');
     const msg = document.getElementById('ota-job-msg');
     const logEl = document.getElementById('ota-job-log');
     if (j.running) {
+      box.style.display = 'block';
       badge.className = 'tag info';
-      badge.textContent = '执行中';
-      msg.textContent = j.message || '正在处理...';
+      badge.textContent = '打包中';
+      msg.textContent = j.message || '正在解包、应用补丁并重新打包...';
       if (!otaPollTimer) {
         otaPollTimer = setInterval(loadOtaStatus, 1500);
       }
@@ -2540,20 +2568,20 @@ async function loadOtaStatus() {
         otaPollTimer = null;
       }
       if (j.stage === 'done') {
+        box.style.display = 'block';
         badge.className = 'tag ok';
         badge.textContent = '已完成';
         msg.textContent = j.message || '打包完成';
       } else if (j.stage === 'error') {
+        box.style.display = 'block';
         badge.className = 'tag err';
         badge.textContent = '失败';
         msg.textContent = j.message || j.error || '打包失败';
       } else {
-        badge.className = 'tag';
-        badge.textContent = '空闲';
-        msg.textContent = '尚无运行中的任务';
+        box.style.display = 'none';
       }
     }
-    if (j.log_lines && j.log_lines.length) {
+    if ((j.running || j.stage === 'error') && j.log_lines && j.log_lines.length) {
       logEl.style.display = 'block';
       logEl.textContent = j.log_lines.join('\n');
       logEl.scrollTop = logEl.scrollHeight;
@@ -2562,10 +2590,13 @@ async function loadOtaStatus() {
     }
 
     const builds = o.builds || [];
+    const wrap = document.getElementById('ota-builds-wrap');
     const tbody = document.getElementById('ota-builds-tbody');
     if (!builds.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无打包产物</td></tr>';
+      wrap.style.display = 'none';
+      tbody.innerHTML = '';
     } else {
+      wrap.style.display = 'block';
       tbody.innerHTML = builds.map(b => {
         const kerBtn = b.kernel_file
           ? `<button class="btn sm" onclick="downloadOtaFile('${esc(b.id)}','${esc(b.kernel_file)}')">下载内核</button>`
@@ -2575,7 +2606,6 @@ async function loadOtaStatus() {
             <td><span class="tag info">${esc(b.model)}</span></td>
             <td class="mono">${esc(b.version)}</td>
             <td class="mono">${fmtMB(b.rootfs_size)}</td>
-            <td class="mono muted" title="${esc(b.rootfs_sha256)}">${esc((b.rootfs_sha256 || '').slice(0, 16))}...</td>
             <td class="mono muted">${esc(b.created_at)}</td>
             <td>
               <div class="row">
@@ -2593,32 +2623,11 @@ async function loadOtaStatus() {
   }
 }
 
-async function checkOfficialOta() {
-  const model = document.getElementById('ota-model').value;
-  const infoEl = document.getElementById('ota-official-info');
-  infoEl.textContent = '正在查询小米官方 OTA 服务器...';
-  try {
-    const r = await api(`/api/ota/check?model=${encodeURIComponent(model)}&version=1.0.0`);
-    const f = r.firmware;
-    lastOfficialOta = f;
-    infoEl.innerHTML = `最新版本：<b class="mono">${esc(f.model)} ${esc(f.version)}</b>（${fmtMB(f.size)}），文件 <span class="mono">${esc(f.filename)}</span>，MD5 <span class="mono">${esc(f.hash)}</span>`;
-  } catch (e) {
-    lastOfficialOta = null;
-    infoEl.textContent = '查询失败：' + e.message;
-    toast(e.message, true);
-  }
-}
-
 async function startOfficialOtaBuild() {
   const model = document.getElementById('ota-model').value;
-  const payload = { model, version: '1.0.0' };
-  if (lastOfficialOta && lastOfficialOta.model === model) {
-    payload.url = lastOfficialOta.link;
-    payload.expected_md5 = lastOfficialOta.hash;
-  }
   try {
-    await api('/api/ota/build', { method: 'POST', body: JSON.stringify(payload) });
-    toast('已启动官方固件拉取与补丁重打包任务');
+    await api('/api/ota/build', { method: 'POST', body: JSON.stringify({ model, version: '1.0.0' }) });
+    toast(`已开始拉取并打包 ${model} 官方最新固件`);
     await loadOtaStatus();
   } catch (e) {
     toast('启动失败：' + e.message, true);
@@ -2643,14 +2652,14 @@ async function uploadOtaBin() {
     });
     const data = await res.json();
     if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
-    toast('固件已上传，开始自动解包与重打包');
+    toast('固件已上传，开始自动重打包');
     input.value = '';
     await loadOtaStatus();
   } catch (e) {
     toast('上传失败：' + e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = '上传并重打包';
+    btn.textContent = '上传本地 .bin 打包';
   }
 }
 
@@ -2685,35 +2694,6 @@ async function deleteOtaBuild(buildId) {
     await loadOtaStatus();
   } catch (e) {
     toast('删除失败：' + e.message, true);
-  }
-}
-
-async function previewOtaHook() {
-  const el = document.getElementById('ota-hook-preview');
-  if (el.style.display === 'block') {
-    el.style.display = 'none';
-    return;
-  }
-  try {
-    const headers = {};
-    const tok = getAdminToken();
-    if (tok) headers['X-Admin-Token'] = tok;
-    const res = await fetch('/api/ota/hook-script', { headers });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    el.textContent = await res.text();
-    el.style.display = 'block';
-  } catch (e) {
-    toast('获取脚本失败：' + e.message, true);
-  }
-}
-
-async function copyOtaCmd(id) {
-  const text = document.getElementById(id).textContent.trim();
-  try {
-    await navigator.clipboard.writeText(text);
-    toast('命令已复制');
-  } catch (_) {
-    toast('请手动选中复制', true);
   }
 }
 

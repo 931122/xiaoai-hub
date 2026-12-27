@@ -43,9 +43,10 @@ cleanup() {
 trap cleanup EXIT
 
 # 从 firmware.bin 中提取 mico_version 判断机型与版本
+# 使用 -i 跳过文件名 MD5 后缀比对（仍完整校验魔数、签名长度与整包 CRC32），兼容音箱上传的 mico_ota.bin
 WORK_DIR="$BASE_DIR/temp"
 rm -rf "$WORK_DIR" && mkdir -pv "$WORK_DIR"
-python3 "$BASE_DIR/src/extract.py" -e "$DEST_BIN" -d "$WORK_DIR/$FIRMWARE"
+python3 "$BASE_DIR/src/extract.py" -i -e "$DEST_BIN" -d "$WORK_DIR/$FIRMWARE"
 
 MODEL=$(grep -E "option HARDWARE" "$WORK_DIR/$FIRMWARE/mico_version" | awk -F"'" '{print $2}' | tr '[:lower:]' '[:upper:]')
 VERSION=$(grep -E "option ROM" "$WORK_DIR/$FIRMWARE/mico_version" | awk -F"'" '{print $2}')

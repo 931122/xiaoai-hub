@@ -105,6 +105,7 @@ enum {
 #define AUDIO_DUMP_FILE "/tmp/xiaoai_last_turn.audio"
 #define TEXT_DUMP_FILE  "/tmp/xiaoai_last_asr.txt"
 #define AIRPLAY_CONF    "/data/xiaoai/shairport-sync.conf"
+#define OTA_HOOK_FILE   "/data/ota-hook.sh"
 #define CTRL_UDP_PORT   19527
 #define HUB_DEFAULT_PORT 19528
 #define MAX_HIJACK_RULES 128
@@ -1566,11 +1567,49 @@ static void *control_thread_main(void *arg) {
             int hcnt = g_hijack_rule_count;
             int bcnt = g_bypass_rule_count;
             pthread_mutex_unlock(&g_lock);
+            int ota_on = (access(OTA_HOOK_FILE, X_OK) == 0) ? 1 : 0;
             snprintf(reply_buf, sizeof(reply_buf),
-                     "OK mode=%s speech_fd=%d codec=%s turn=%u hijack=%d bypass=%d mac=%s model=%s rom=%s name=%s nas=%s\n",
-                     mode_name(get_mode()), g_speech_fd, g_speech_codec, g_turn_seq, hcnt, bcnt,
+                     "OK mode=%s speech_fd=%d codec=%s turn=%u hijack=%d bypass=%d ota_hook=%d mac=%s model=%s rom=%s name=%s nas=%s\n",
+                     mode_name(get_mode()), g_speech_fd, g_speech_codec, g_turn_seq, hcnt, bcnt, ota_on,
                      g_hw_mac, g_hw_model, g_hw_rom, dev_name, nas_str);
             reply = reply_buf;
+        } else if (strcmp(cmd, "OTA_HOOK_DISABLE") == 0) {
+            unlink(OTA_HOOK_FILE);
+            syslog(LOG_INFO, "[xiaoai_bridge] ota_hook disabled");
+            reply = "OK ota_hook=0\n";
+        } else if (strncmp(cmd, "OTA_HOOK_ENABLE ", 16) == 0) {
+            const char *arg = cmd + 16;
+            while (*arg == ' ') arg++;
+            char url_buf[256] = {0};
+            char tok_buf[256] = {0};
+            const char *sp = strchr(arg, ' ');
+            size_t ulen = sp ? (size_t)(sp - arg) : strlen(arg);
+            if (ulen >= sizeof(url_buf)) ulen = sizeof(url_buf) - 1;
+            memcpy(url_buf, arg, ulen);
+            url_buf[ulen] = '\0';
+            if (sp) {
+                while (*sp == ' ') sp++;
+                strncpy(tok_buf, sp, sizeof(tok_buf) - 1);
+            }
+            if (strncmp(url_buf, "http://", 7) != 0 && strncmp(url_buf, "https://", 8) != 0) {
+                reply = "ERR invalid_ota_url\n";
+            } else {
+                char out[256];
+                int rc;
+                if (tok_buf[0]) {
+                    char *argv[] = {"/data/init.sh", "ota-hook", "enable", url_buf, tok_buf, NULL};
+                    rc = run_execv_capture(argv, out, sizeof(out));
+                } else {
+                    char *argv[] = {"/data/init.sh", "ota-hook", "enable", url_buf, NULL};
+                    rc = run_execv_capture(argv, out, sizeof(out));
+                }
+                if (rc == 0 && access(OTA_HOOK_FILE, X_OK) == 0) {
+                    syslog(LOG_INFO, "[xiaoai_bridge] ota_hook enabled hub=%s", url_buf);
+                    reply = "OK ota_hook=1\n";
+                } else {
+                    reply = "ERR ota_hook_enable_failed\n";
+                }
+            }
         } else if (strcmp(cmd, "HIJACK_CLEAR") == 0) {
             pthread_mutex_lock(&g_lock);
             g_hijack_rule_count = 0;

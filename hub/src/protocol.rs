@@ -447,6 +447,36 @@ impl SpeakerClient {
         self.send_cmd(ip, port, token, "DISCONNECT").await
     }
 
+    pub async fn set_ota_hook(
+        &self,
+        ip: &str,
+        port: u16,
+        token: &str,
+        enabled: bool,
+        hub_base_url: &str,
+        admin_token: &str,
+    ) -> anyhow::Result<bool> {
+        let cmd = if enabled {
+            let base = hub_base_url.trim().trim_end_matches('/');
+            let atok = admin_token.trim();
+            if atok.is_empty() {
+                format!("OTA_HOOK_ENABLE {base}")
+            } else {
+                format!("OTA_HOOK_ENABLE {base} {atok}")
+            }
+        } else {
+            "OTA_HOOK_DISABLE".to_string()
+        };
+        let reply = self
+            .send_cmd_with_timeout(ip, port, token, &cmd, Duration::from_secs(10), 1)
+            .await?;
+        if reply.starts_with("OK") {
+            Ok(enabled)
+        } else {
+            bail!("speaker rejected OTA hook update: {reply}")
+        }
+    }
+
     pub async fn register_nas(
         &self,
         ip: &str,

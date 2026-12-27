@@ -80,6 +80,7 @@ pub fn build_router(state: HttpState) -> Router {
             get(api_music_status).post(api_music_control),
         )
         .route("/api/speakers/{id}/volume", post(api_volume))
+        .route("/api/speakers/{id}/ota_hook", post(api_set_speaker_ota_hook))
         .route("/api/ota/status", get(api_ota_status))
         .route("/api/ota/check", get(api_ota_check))
         .route("/api/ota/build", post(api_ota_build))
@@ -1070,43 +1071,55 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
                 .send_cmd(&s.ip, s.ctrl_port, &cfg.server.bridge_token, "STATUS")
                 .await
         };
-        let (online, status, mode, hijack_count, bypass_count, nas, live_mac, live_model, live_rom) =
-            match raw {
-                Ok(st) => {
-                    let parsed = parse_status_fields(&st);
-                    backfill_speaker_identity(
-                        &state.config,
-                        &state.config_path,
-                        &state.suppress_reload_until_ms,
-                        &s.id,
-                        parsed.mac.as_deref(),
-                        parsed.model.as_deref(),
-                    )
-                    .await;
-                    (
-                        true,
-                        st,
-                        parsed.mode,
-                        parsed.hijack_count,
-                        parsed.bypass_count,
-                        parsed.nas,
-                        parsed.mac,
-                        parsed.model,
-                        parsed.rom,
-                    )
-                }
-                Err(e) => (
-                    false,
-                    format!("offline: {e}"),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ),
-            };
+        let (
+            online,
+            status,
+            mode,
+            hijack_count,
+            bypass_count,
+            ota_hook,
+            nas,
+            live_mac,
+            live_model,
+            live_rom,
+        ) = match raw {
+            Ok(st) => {
+                let parsed = parse_status_fields(&st);
+                backfill_speaker_identity(
+                    &state.config,
+                    &state.config_path,
+                    &state.suppress_reload_until_ms,
+                    &s.id,
+                    parsed.mac.as_deref(),
+                    parsed.model.as_deref(),
+                )
+                .await;
+                (
+                    true,
+                    st,
+                    parsed.mode,
+                    parsed.hijack_count,
+                    parsed.bypass_count,
+                    parsed.ota_hook,
+                    parsed.nas,
+                    parsed.mac,
+                    parsed.model,
+                    parsed.rom,
+                )
+            }
+            Err(e) => (
+                false,
+                format!("offline: {e}"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+        };
         let music = state.music.status(&s.id).await;
         let mac = live_mac
             .filter(|m| !is_unknown_mac(m))
@@ -1129,6 +1142,7 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             "hijack_count": hijack_count,
             "llm_bypass": s.llm_bypass,
             "bypass_count": bypass_count,
+            "ota_hook": ota_hook,
             "nas": nas,
             "status": status,
             "music": music,
@@ -1430,6 +1444,7 @@ struct ParsedStatus {
     mode: Option<String>,
     hijack_count: Option<usize>,
     bypass_count: Option<usize>,
+    ota_hook: Option<bool>,
     mac: Option<String>,
     model: Option<String>,
     rom: Option<String>,
@@ -1445,6 +1460,8 @@ fn parse_status_fields(status: &str) -> ParsedStatus {
             out.hijack_count = v.parse().ok();
         } else if let Some(v) = part.strip_prefix("bypass=") {
             out.bypass_count = v.parse().ok();
+        } else if let Some(v) = part.strip_prefix("ota_hook=") {
+            out.ota_hook = Some(v == "1" || v.eq_ignore_ascii_case("true"));
         } else if let Some(v) = part.strip_prefix("mac=") {
             out.mac = Some(v.to_ascii_lowercase());
         } else if let Some(v) = part.strip_prefix("model=") {
@@ -1456,6 +1473,77 @@ fn parse_status_fields(status: &str) -> ParsedStatus {
         }
     }
     out
+}
+
+async fn api_set_speaker_ota_hook(
+    State(state): State<HttpState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<PartialHijackReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let Some(sp) = cfg.find_speaker_by_id(&id).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"ok": false, "error": "speaker not found"})),
+        );
+    };
+    if sp.ip.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "音箱当前未在线，请先扫描连接"})),
+        );
+    }
+    if req.enabled {
+        let st = state.ota.status(&cfg.ota).await;
+        if !cfg.ota.enabled {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "服务端 OTA 重打包已禁用，请先在高级设置中开启"})),
+            );
+        }
+        if !st.tools.ready {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "本机缺少固件重打包工具（需要 python3 / squashfs-tools / node / patch / openssl）"})),
+            );
+        }
+    }
+    let hub_base = cfg.effective_http_base_url(Some(&sp.ip));
+    match state
+        .speaker_client
+        .set_ota_hook(
+            &sp.ip,
+            sp.ctrl_port,
+            &cfg.server.bridge_token,
+            req.enabled,
+            &hub_base,
+            &cfg.server.admin_token,
+        )
+        .await
+    {
+        Ok(on) => {
+            state
+                .events
+                .push(
+                    &sp.id,
+                    "ota",
+                    if on {
+                        "已开启保留 Root OTA 升级（升级时自动经由本服务重打包回传）".to_string()
+                    } else {
+                        "已禁用原厂 OTA 升级（静默更新已锁定拦截）".to_string()
+                    },
+                )
+                .await;
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "id": sp.id, "ota_hook": on })),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2161,11 +2249,12 @@ mod tests {
     #[test]
     fn parses_status_fields_including_nas() {
         let st = parse_status_fields(
-            "OK mode=native speech_fd=9 codec=pcm16 turn=3 hijack=10 bypass=5 nas=10.0.0.8:19528",
+            "OK mode=native speech_fd=9 codec=pcm16 turn=3 hijack=10 bypass=5 ota_hook=1 nas=10.0.0.8:19528",
         );
         assert_eq!(st.mode.as_deref(), Some("native"));
         assert_eq!(st.hijack_count, Some(10));
         assert_eq!(st.bypass_count, Some(5));
+        assert_eq!(st.ota_hook, Some(true));
         assert_eq!(st.nas.as_deref(), Some("10.0.0.8:19528"));
     }
 

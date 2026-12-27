@@ -263,9 +263,9 @@ ota_hook_enable() {
     [ -n "$hub_url" ] || { echo "usage: $0 ota-hook enable <http://hub-ip:8080> [admin_token]" >&2; exit 1; }
     base=$(printf '%s' "$hub_url" | sed 's:/*$::')
     if [ -n "$token" ]; then
-        /usr/bin/curl -fsS -H "X-Admin-Token: $token" "$base/api/ota/hook-script" -o /data/ota-hook.sh.tmp
+        /usr/bin/curl -fsS --connect-timeout 5 --max-time 8 -H "X-Admin-Token: $token" "$base/api/ota/hook-script" -o /data/ota-hook.sh.tmp
     else
-        /usr/bin/curl -fsS "$base/api/ota/hook-script" -o /data/ota-hook.sh.tmp
+        /usr/bin/curl -fsS --connect-timeout 5 --max-time 8 "$base/api/ota/hook-script" -o /data/ota-hook.sh.tmp
     fi
     chmod +x /data/ota-hook.sh.tmp
     mv -f /data/ota-hook.sh.tmp /data/ota-hook.sh
