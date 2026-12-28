@@ -259,13 +259,24 @@ impl LlmEngine {
         })
     }
 
+    #[cfg(test)]
     pub async fn chat(
         &self,
         cfg: &AppConfig,
         speaker: &SpeakerConfig,
         user_text: &str,
     ) -> anyhow::Result<ChatReply> {
-        let (profile_id, profile_name, llm_cfg) = cfg.llm_config_for_speaker(speaker);
+        self.chat_with_profile(cfg, speaker, user_text, None).await
+    }
+
+    pub async fn chat_with_profile(
+        &self,
+        cfg: &AppConfig,
+        speaker: &SpeakerConfig,
+        user_text: &str,
+        override_profile: Option<&str>,
+    ) -> anyhow::Result<ChatReply> {
+        let (profile_id, profile_name, llm_cfg) = cfg.llm_config_for_turn(speaker, override_profile);
         if !llm_cfg.enabled {
             return Ok(ChatReply {
                 text: format!(
@@ -1335,6 +1346,14 @@ mod tests {
         assert_eq!(r2.text, "bedroom:bedroom-fast");
         assert_eq!(r2.model, "bedroom-fast");
         assert_eq!(r2.profile_name.as_deref(), Some("卧室AI"));
+
+        // Per-keyword override routes sp_living (normally global) to bedroom_ai for that turn
+        let r3 = engine
+            .chat_with_profile(&cfg, &sp_living, "你好", Some("bedroom_ai"))
+            .await
+            .unwrap();
+        assert_eq!(r3.text, "bedroom:bedroom-fast");
+        assert_eq!(r3.profile_name.as_deref(), Some("卧室AI"));
 
         s1.abort();
         s2.abort();

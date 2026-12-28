@@ -1,0 +1,214 @@
+#!/bin/sh
+
+usb_uac_init()
+{
+	mount -t configfs none /sys/kernel/config
+	mkdir /sys/kernel/config/usb_gadget/amlogic
+	cd /sys/kernel/config/usb_gadget/amlogic
+	echo 0x2717 > idVendor
+	echo 0xD002 > idProduct
+	mkdir strings/0x409
+	#Read out serial number, and configure to ADB
+	serialnumber=$(cat /proc/cmdline | sed -n 's/.*androidboot.serialno=\([0-9a-zA-Z]*\).*/\1/p')
+	if [ -z "$serialnumber" ] || [ "$serialnumber" = "1234567890" ]; then
+		dev_sn=`micocfg_sn`
+		if [ -z "$dev_sn" ]; then
+			serialnumber="0123456789ABCDEF"
+		else
+			serialnumber=$dev_sn
+		fi
+	fi
+	device_name="智能音箱 Pro-"${serialnumber: -4}
+	echo $serialnumber > strings/0x409/serialnumber
+	echo "Xiaomi Corporation" > strings/0x409/manufacturer
+	echo $device_name > strings/0x409/product
+	mkdir configs/amlogic.1
+	mkdir configs/amlogic.1/strings/0x409
+	echo uac2 > configs/amlogic.1/strings/0x409/configuration
+	echo 500 > configs/amlogic.1/MaxPower
+	mkdir functions/uac2.uac
+	ln -s functions/uac2.uac configs/amlogic.1
+	cd /
+}
+
+uac_config()
+{
+	cd /sys/kernel/config/usb_gadget/amlogic
+	mkdir configs/amlogic.1
+	mkdir configs/amlogic.1/strings/0x409
+	echo uac2 > configs/amlogic.1/strings/0x409/configuration
+	echo 500 > configs/amlogic.1/MaxPower
+	mkdir functions/uac2.uac
+	ln -s functions/uac2.uac configs/amlogic.1
+	cd /
+}
+
+usb_adbd_init()
+{
+	echo "uac2,adb" > /sys/kernel/config/usb_gadget/amlogic/configs/amlogic.1/strings/0x409/configuration
+	mkdir /sys/kernel/config/usb_gadget/amlogic/functions/ffs.adb
+	mkdir /dev/usb-ffs
+	mkdir /dev/usb-ffs/adb
+	mount -t functionfs adb /dev/usb-ffs/adb
+	ln -s /sys/kernel/config/usb_gadget/amlogic/functions/ffs.adb /sys/kernel/config/usb_gadget/amlogic/configs/amlogic.1/ffs.adb
+	/usr/bin/adbd &
+}
+
+stop_usb()
+{
+	# usb_monitor_pid=$(ps | grep /usr/bin/usb_monitor | grep -v "grep" | awk '{print $1}')
+	# if [ -n "$usb_monitor_pid" ]; then
+	# 	kill -9 $usb_monitor_pid
+	# fi
+	echo "none" > /sys/kernel/config/usb_gadget/amlogic/UDC
+	if [ -e /dev/usb-ffs/adb ]; then
+		adbd_pid=$(ps | grep /usr/bin/adbd | grep -v "grep" | awk '{print $1}')
+		if [ -n "$adbd_pid" ]; then
+			kill -9 $adbd_pid
+			sleep 0.1
+		fi
+		umount /dev/usb-ffs/adb
+		if [ -d /dev/usb-ffs/adb ]; then
+			rmdir /dev/usb-ffs/adb
+		fi
+	fi
+	find /sys/kernel/config/usb_gadget/amlogic/configs/amlogic.1/ -type l|xargs rm
+	rmdir /sys/kernel/config/usb_gadget/amlogic/functions/*
+	# rm -rf /sys/kernel/config/usb_gadget/
+	echo "usb function clean"
+}
+
+start_adb_uac2(){
+	usb_dir=/sys/kernel/config/usb_gadget/amlogic
+	if [ ! -d ${usb_dir} ]; then
+		usb_uac_init
+	else
+		uac_config
+	fi
+
+	echo "usb uac start..."
+	usb_adbd_init
+	echo "usb adbd start..."
+	sleep 0.1
+	if [ -f /etc/adb_udc_file ]; then
+		echo $(cat /etc/adb_udc_file) > /sys/kernel/config/usb_gadget/amlogic/UDC
+	else
+		echo ff400000.dwc2_a > /sys/kernel/config/usb_gadget/amlogic/UDC
+	fi
+	#As usb_monitor will write UDC file, must move usb_monitor after the script written to UDC
+	# /usr/bin/usb_monitor &
+	echo "------------------------------------"
+	echo "usb uac & adb start: OK!"
+	echo "------------------------------------"
+
+}
+
+boot_adb_uac2(){
+	usb_dir=/sys/kernel/config/usb_gadget/amlogic
+	if [ ! -d ${usb_dir} ]
+	then
+	{
+		usb_uac_init
+		echo "usb uac start..."
+		usb_adbd_init
+		echo "usb adbd start..."
+		sleep 1
+		if [ -f /etc/adb_udc_file ]; then
+			echo $(cat /etc/adb_udc_file) > /sys/kernel/config/usb_gadget/amlogic/UDC
+		else
+			echo ff400000.dwc2_a > /sys/kernel/config/usb_gadget/amlogic/UDC
+		fi
+		#As usb_monitor will write UDC file, must move usb_monitor after the script written to UDC
+		# /usr/bin/usb_monitor &
+		echo "------------------------------------"
+		echo "usb uac & adb start: OK!"
+		echo "------------------------------------"
+	}&
+	fi
+}
+
+start_uac2(){
+	usb_dir=/sys/kernel/config/usb_gadget/amlogic
+	if [ ! -d ${usb_dir} ]; then
+		usb_uac_init
+	else
+		uac_config
+	fi
+
+	echo "usb uac start..."
+	sleep 0.1
+	if [ -f /etc/adb_udc_file ]; then
+		echo $(cat /etc/adb_udc_file) > /sys/kernel/config/usb_gadget/amlogic/UDC
+	else
+		echo ff400000.dwc2_a > /sys/kernel/config/usb_gadget/amlogic/UDC
+	fi
+	#As usb_monitor will write UDC file, must move usb_monitor after the script written to UDC
+	# /usr/bin/usb_monitor &
+	echo "------------------------------------"
+	echo "usb uac & adb start: OK!"
+	echo "------------------------------------"
+
+}
+
+boot_uac2(){
+	usb_dir=/sys/kernel/config/usb_gadget/amlogic
+	if [ ! -d ${usb_dir} ]
+	then
+	{
+		usb_uac_init
+		echo "usb uac start..."
+		sleep 1
+		if [ -f /etc/adb_udc_file ]; then
+			echo $(cat /etc/adb_udc_file) > /sys/kernel/config/usb_gadget/amlogic/UDC
+		else
+			echo ff400000.dwc2_a > /sys/kernel/config/usb_gadget/amlogic/UDC
+		fi
+		#As usb_monitor will write UDC file, must move usb_monitor after the script written to UDC
+		# /usr/bin/usb_monitor &
+		echo "------------------------------------"
+		echo "usb uac & adb start: OK!"
+		echo "------------------------------------"
+	}&
+	fi
+}
+
+
+set_usb_function() {
+	channel=`/sbin/uci -q get /usr/share/mico/version.version.CHANNEL`
+	if [ $1 == "boot" ]; then
+		if [ "$channel" == "release" ]; then
+			boot_uac2
+		else
+			boot_adb_uac2
+		fi
+	elif [ $1 == "start" ]; then
+		if [ "$channel" == "release" ]; then
+			start_uac2
+		else
+			start_adb_uac2
+		fi
+	elif [ $1 == "stop" ]; then
+		stop_usb
+	fi
+}
+
+if [ $# == 1 ]; then
+	echo "arg is $1"
+	if [ $1 == "boot" ]; then
+		set_usb_function boot
+		return
+	fi
+	if [ $1 == "start" ]; then
+		set_usb_function start
+		return
+	fi
+	if [ $1 == "stop" ]; then
+		set_usb_function stop
+		return
+	fi
+	echo "Invalid arg:$1"
+else
+	echo "Lack of arg! $#"
+fi
+
+

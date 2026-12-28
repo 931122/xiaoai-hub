@@ -65,7 +65,7 @@ impl ToolContext {
             },
             ToolSpec {
                 name: "end_conversation".into(),
-                description: "当用户说再见、拜拜、不用了、先这样、退下等结束对话意图时调用".into(),
+                description: "当用户表达结束或停止对话意图（如闭嘴、别说了、不用了、不用你、退下、没事了、算了、再见、拜拜、先这样、不聊了），或已完成单次任务无需继续追问时调用".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

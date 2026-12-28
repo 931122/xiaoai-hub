@@ -141,18 +141,6 @@ impl Default for LoggingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum RulePolicy {
-    /// 跟随全局规则（默认）
-    #[default]
-    Inherit,
-    /// 在全局规则基础上追加本机专属规则
-    Append,
-    /// 仅使用本机专属规则（不继承全局规则）
-    Override,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SpeakerConfig {
     pub id: String,
@@ -181,18 +169,6 @@ pub struct SpeakerConfig {
     /// 绑定的大模型预设 ID（留空表示使用全局默认 llm 配置）
     #[serde(default)]
     pub llm_profile: String,
-    /// 本机原厂部分劫持规则策略：inherit | append | override
-    #[serde(default)]
-    pub hijack_policy: RulePolicy,
-    /// 本机专属原厂部分劫持规则（当 hijack_policy 为 append 或 override 时生效）
-    #[serde(default)]
-    pub hijack_rules: Vec<String>,
-    /// 本机全量文字模式原厂放行规则策略：inherit | append | override
-    #[serde(default)]
-    pub bypass_policy: RulePolicy,
-    /// 本机专属原厂放行规则（当 bypass_policy 为 append 或 override 时生效）
-    #[serde(default)]
-    pub bypass_rules: Vec<String>,
 }
 
 impl Default for SpeakerConfig {
@@ -209,10 +185,6 @@ impl Default for SpeakerConfig {
             partial_hijack: true,
             llm_bypass: true,
             llm_profile: String::new(),
-            hijack_policy: RulePolicy::Inherit,
-            hijack_rules: Vec::new(),
-            bypass_policy: RulePolicy::Inherit,
-            bypass_rules: Vec::new(),
         }
     }
 }
@@ -225,6 +197,9 @@ pub struct DialogConfig {
     /// 连续对话等待下一句开口的超时时间（秒）
     #[serde(default = "default_followup_timeout")]
     pub followup_timeout_secs: u64,
+    /// 单次唤醒后最多连续自动追问的轮数（0 表示不限，默认 3 轮防止环境杂音死循环）
+    #[serde(default = "default_max_followup_turns")]
+    pub max_followup_turns: u32,
     /// 使用同步 TTS 等待播完再续聊/恢复音乐
     #[serde(default = "default_true")]
     pub sync_tts: bool,
@@ -235,12 +210,94 @@ impl Default for DialogConfig {
         Self {
             continuous_dialog: true,
             followup_timeout_secs: default_followup_timeout(),
+            max_followup_turns: default_max_followup_turns(),
             sync_tts: true,
         }
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct HijackRuleEntry {
+    /// 匹配规则：默认包含匹配；`^` 开头为前缀匹配；`=` 开头为精确匹配
+    pub pattern: String,
+    /// 单条规则是否启用
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 生效音箱 ID 列表（留空表示对全部音箱生效）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<String>,
+    /// 前缀规则命中后是否自动剥离触发前缀
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strip_prefix: bool,
+    /// 可选：命中此词时指定走某个大模型预设 ID（留空表示自动按快路径或音箱默认 AI 路由）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub llm_profile: String,
+}
+
+impl HijackRuleEntry {
+    pub fn applies_to(&self, speaker_id: &str) -> bool {
+        self.speakers.is_empty()
+            || self
+                .speakers
+                .iter()
+                .any(|id| !id.trim().is_empty() && id.trim() == speaker_id.trim())
+    }
+
+    pub fn cleaned_pattern(&self) -> Option<String> {
+        clean_rule_pattern(&self.pattern)
+    }
+
+    /// Returns a specificity score if `raw_text` matches this rule (higher = more specific).
+    pub fn match_score(&self, raw_text: &str) -> Option<usize> {
+        let pat = self.cleaned_pattern()?;
+        let clean_text = raw_text
+            .trim()
+            .trim_end_matches(['。', '！', '？', '.', '!', '?', '，', ',']);
+        if clean_text.is_empty() {
+            return None;
+        }
+        if let Some(exact) = pat.strip_prefix('=') {
+            if clean_text == exact {
+                return Some(30_000 + exact.len());
+            }
+            return None;
+        }
+        if let Some(prefix) = pat.strip_prefix('^') {
+            if clean_text.starts_with(prefix) {
+                return Some(20_000 + prefix.len());
+            }
+            return None;
+        }
+        if clean_text.contains(pat.as_str()) {
+            return Some(10_000 + pat.len());
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum HijackRuleRepr {
+    Plain(String),
+    Full(HijackRuleEntry),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct NativeHijackConfigRaw {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_true")]
+    include_fast_paths: bool,
+    #[serde(default)]
+    rules: Vec<HijackRuleRepr>,
+    #[serde(default)]
+    strip_prefixes: Vec<String>,
+    #[serde(default)]
+    continuous_dialog: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(from = "NativeHijackConfigRaw")]
 pub struct NativeHijackConfig {
     /// 是否在小爱原厂模式下启用特定文字零漏音劫持
     #[serde(default = "default_true")]
@@ -248,15 +305,53 @@ pub struct NativeHijackConfig {
     /// 自动将 fast_paths 中的所有关键词同步为小爱模式劫持词
     #[serde(default = "default_true")]
     pub include_fast_paths: bool,
-    /// 额外劫持规则：默认包含匹配；`^` 开头为前缀匹配；`=` 开头为精确匹配
+    /// 劫持规则列表（支持按每条词配置启停、生效音箱、剥离前缀与指定 AI 预设）
     #[serde(default)]
-    pub rules: Vec<String>,
-    /// 命中后自动剥离的触发前缀（例如把 "帮我问明天天气" 转为 "明天天气" 发给大模型）
+    pub rules: Vec<HijackRuleEntry>,
+    /// 兼容/额外剥离前缀（如比规则更长的口语变体 "帮我问一下"）
     #[serde(default)]
     pub strip_prefixes: Vec<String>,
     /// 小爱模式下单次劫持回答完后，是否自动进入免唤醒连续追问
     #[serde(default)]
     pub continuous_dialog: bool,
+}
+
+impl From<NativeHijackConfigRaw> for NativeHijackConfig {
+    fn from(raw: NativeHijackConfigRaw) -> Self {
+        let strip_set: HashSet<&str> = raw
+            .strip_prefixes
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let rules = raw
+            .rules
+            .into_iter()
+            .map(|repr| match repr {
+                HijackRuleRepr::Plain(p) => {
+                    let strip_prefix = p
+                        .trim()
+                        .strip_prefix('^')
+                        .is_some_and(|pref| strip_set.contains(pref.trim()));
+                    HijackRuleEntry {
+                        pattern: p,
+                        enabled: true,
+                        speakers: Vec::new(),
+                        strip_prefix,
+                        llm_profile: String::new(),
+                    }
+                }
+                HijackRuleRepr::Full(entry) => entry,
+            })
+            .collect();
+        Self {
+            enabled: raw.enabled,
+            include_fast_paths: raw.include_fast_paths,
+            rules,
+            strip_prefixes: raw.strip_prefixes,
+            continuous_dialog: raw.continuous_dialog,
+        }
+    }
 }
 
 impl Default for NativeHijackConfig {
@@ -271,14 +366,78 @@ impl Default for NativeHijackConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BypassRuleEntry {
+    /// 放行规则：默认包含匹配；`^` 开头为前缀匹配；`=` 开头为精确匹配
+    pub pattern: String,
+    /// 单条规则是否启用
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 生效音箱 ID 列表（留空表示对全部音箱生效）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<String>,
+}
+
+impl BypassRuleEntry {
+    pub fn plain(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            enabled: true,
+            speakers: Vec::new(),
+        }
+    }
+
+    pub fn applies_to(&self, speaker_id: &str) -> bool {
+        self.speakers.is_empty()
+            || self
+                .speakers
+                .iter()
+                .any(|id| !id.trim().is_empty() && id.trim() == speaker_id.trim())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum BypassRuleRepr {
+    Plain(String),
+    Full(BypassRuleEntry),
+}
+
+impl From<BypassRuleRepr> for BypassRuleEntry {
+    fn from(repr: BypassRuleRepr) -> Self {
+        match repr {
+            BypassRuleRepr::Plain(p) => BypassRuleEntry::plain(p),
+            BypassRuleRepr::Full(e) => e,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LlmBypassConfigRaw {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_llm_bypass_rule_reprs")]
+    rules: Vec<BypassRuleRepr>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(from = "LlmBypassConfigRaw")]
 pub struct LlmBypassConfig {
     /// 是否在全量文字（llm）模式下启用白名单反向放行给原厂小爱
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// 放行规则：默认包含匹配；`^` 开头为前缀匹配；`=` 开头为精确匹配
+    /// 放行规则列表（支持按每条词配置启停与生效音箱）
     #[serde(default = "default_llm_bypass_rules")]
-    pub rules: Vec<String>,
+    pub rules: Vec<BypassRuleEntry>,
+}
+
+impl From<LlmBypassConfigRaw> for LlmBypassConfig {
+    fn from(raw: LlmBypassConfigRaw) -> Self {
+        Self {
+            enabled: raw.enabled,
+            rules: raw.rules.into_iter().map(BypassRuleEntry::from).collect(),
+        }
+    }
 }
 
 impl Default for LlmBypassConfig {
@@ -290,13 +449,20 @@ impl Default for LlmBypassConfig {
     }
 }
 
-fn default_llm_bypass_rules() -> Vec<String> {
+fn default_llm_bypass_rule_reprs() -> Vec<BypassRuleRepr> {
+    default_llm_bypass_rules()
+        .into_iter()
+        .map(BypassRuleRepr::Full)
+        .collect()
+}
+
+fn default_llm_bypass_rules() -> Vec<BypassRuleEntry> {
     vec![
-        "闹钟".to_string(),
-        "倒计时".to_string(),
-        "提醒我".to_string(),
-        "蓝牙".to_string(),
-        "勿扰模式".to_string(),
+        BypassRuleEntry::plain("闹钟"),
+        BypassRuleEntry::plain("倒计时"),
+        BypassRuleEntry::plain("提醒我"),
+        BypassRuleEntry::plain("蓝牙"),
+        BypassRuleEntry::plain("勿扰模式"),
     ]
 }
 
@@ -962,14 +1128,112 @@ impl AppConfig {
         (None, None, self.llm.clone())
     }
 
-    /// Computes the deduplicated global rule list for `native` mode hijacking.
+    /// Returns `(effective_profile_id, effective_profile_display_name, effective_llm_config)`
+    /// for a turn, preferring an explicit per-keyword `override_profile` over the speaker's bound profile.
+    pub fn llm_config_for_turn(
+        &self,
+        sp: &SpeakerConfig,
+        override_profile: Option<&str>,
+    ) -> (Option<String>, Option<String>, LlmConfig) {
+        if let Some(ov) = override_profile.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(p) = self.find_llm_profile(ov) {
+                let display = if p.name.trim().is_empty() {
+                    p.id.clone()
+                } else {
+                    p.name.trim().to_string()
+                };
+                return (
+                    Some(p.id.clone()),
+                    Some(display),
+                    self.resolve_llm_profile(p),
+                );
+            }
+            warn!(
+                speaker = %sp.id,
+                profile = %ov,
+                "hijack rule references missing llm_profile; falling back to speaker llm"
+            );
+        }
+        self.llm_config_for_speaker(sp)
+    }
+
+    /// Finds the best matching enabled hijack rule for `speaker` and `raw_text`.
+    pub fn match_hijack_rule<'a>(
+        &'a self,
+        sp: &SpeakerConfig,
+        raw_text: &str,
+    ) -> Option<&'a HijackRuleEntry> {
+        let mut best: Option<(usize, bool, &'a HijackRuleEntry)> = None;
+        for rule in &self.native_hijack.rules {
+            if !rule.enabled || !rule.applies_to(&sp.id) {
+                continue;
+            }
+            if let Some(score) = rule.match_score(raw_text) {
+                let has_profile = !rule.llm_profile.trim().is_empty();
+                let replace = match best {
+                    None => true,
+                    Some((bs, bp, _)) => score > bs || (score == bs && has_profile && !bp),
+                };
+                if replace {
+                    best = Some((score, has_profile, rule));
+                }
+            }
+        }
+        best.map(|(_, _, r)| r)
+    }
+
+    /// Computes effective trigger prefixes to strip for a given speaker,
+    /// merging per-rule `strip_prefix` toggles with any standalone legacy `strip_prefixes`.
+    pub fn effective_strip_prefixes_for_speaker(&self, sp: &SpeakerConfig) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut explicitly_disabled = HashSet::new();
+
+        for rule in &self.native_hijack.rules {
+            if !rule.applies_to(&sp.id) {
+                continue;
+            }
+            if let Some(pat) = rule.cleaned_pattern() {
+                if let Some(pref) = pat.strip_prefix('^') {
+                    let pref = pref.trim();
+                    if !pref.is_empty() {
+                        if rule.enabled && rule.strip_prefix {
+                            if seen.insert(pref.to_string()) {
+                                out.push(pref.to_string());
+                            }
+                        } else {
+                            explicitly_disabled.insert(pref.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        for raw in &self.native_hijack.strip_prefixes {
+            let p = raw.trim();
+            if !p.is_empty() && !explicitly_disabled.contains(p) && seen.insert(p.to_string()) {
+                out.push(p.to_string());
+            }
+        }
+        out
+    }
+
+    /// Computes the deduplicated enabled rule list across all speakers (for summary stats).
     pub fn effective_hijack_rules(&self) -> Vec<String> {
         if !self.native_hijack.enabled {
             return Vec::new();
         }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        append_clean_rules(&mut out, &mut seen, &self.native_hijack.rules);
+        for r in &self.native_hijack.rules {
+            if r.enabled {
+                if let Some(clean) = r.cleaned_pattern() {
+                    if seen.insert(clean.clone()) {
+                        out.push(clean);
+                    }
+                }
+            }
+        }
         if self.native_hijack.include_fast_paths {
             for fp in &self.fast_paths {
                 append_clean_rules(&mut out, &mut seen, &fp.keywords);
@@ -979,56 +1243,63 @@ impl AppConfig {
     }
 
     pub fn hijack_rules_for_speaker(&self, sp: &SpeakerConfig) -> Vec<String> {
-        if !sp.partial_hijack {
+        if !self.native_hijack.enabled || !sp.partial_hijack {
             return Vec::new();
         }
-        match sp.hijack_policy {
-            RulePolicy::Inherit => self.effective_hijack_rules(),
-            RulePolicy::Append => {
-                let mut out = self.effective_hijack_rules();
-                let mut seen: HashSet<String> = out.iter().cloned().collect();
-                append_clean_rules(&mut out, &mut seen, &sp.hijack_rules);
-                out
-            }
-            RulePolicy::Override => {
-                let mut out = Vec::new();
-                let mut seen = HashSet::new();
-                append_clean_rules(&mut out, &mut seen, &sp.hijack_rules);
-                out
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for r in &self.native_hijack.rules {
+            if r.enabled && r.applies_to(&sp.id) {
+                if let Some(clean) = r.cleaned_pattern() {
+                    if seen.insert(clean.clone()) {
+                        out.push(clean);
+                    }
+                }
             }
         }
+        if self.native_hijack.include_fast_paths {
+            for fp in &self.fast_paths {
+                append_clean_rules(&mut out, &mut seen, &fp.keywords);
+            }
+        }
+        out
     }
 
-    /// Computes the deduplicated global rule list for `llm` mode reverse bypass.
+    /// Computes the deduplicated enabled reverse-bypass rule list across all speakers.
     pub fn effective_bypass_rules(&self) -> Vec<String> {
         if !self.llm_bypass.enabled {
             return Vec::new();
         }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        append_clean_rules(&mut out, &mut seen, &self.llm_bypass.rules);
+        for r in &self.llm_bypass.rules {
+            if r.enabled {
+                if let Some(clean) = clean_rule_pattern(&r.pattern) {
+                    if seen.insert(clean.clone()) {
+                        out.push(clean);
+                    }
+                }
+            }
+        }
         out
     }
 
     pub fn bypass_rules_for_speaker(&self, sp: &SpeakerConfig) -> Vec<String> {
-        if !sp.llm_bypass {
+        if !self.llm_bypass.enabled || !sp.llm_bypass {
             return Vec::new();
         }
-        match sp.bypass_policy {
-            RulePolicy::Inherit => self.effective_bypass_rules(),
-            RulePolicy::Append => {
-                let mut out = self.effective_bypass_rules();
-                let mut seen: HashSet<String> = out.iter().cloned().collect();
-                append_clean_rules(&mut out, &mut seen, &sp.bypass_rules);
-                out
-            }
-            RulePolicy::Override => {
-                let mut out = Vec::new();
-                let mut seen = HashSet::new();
-                append_clean_rules(&mut out, &mut seen, &sp.bypass_rules);
-                out
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for r in &self.llm_bypass.rules {
+            if r.enabled && r.applies_to(&sp.id) {
+                if let Some(clean) = clean_rule_pattern(&r.pattern) {
+                    if seen.insert(clean.clone()) {
+                        out.push(clean);
+                    }
+                }
             }
         }
+        out
     }
 
     pub fn udp_listen_port(&self) -> u16 {
@@ -1214,8 +1485,10 @@ fn default_udp_bind() -> String { "0.0.0.0:19528".to_string() }
 fn default_http_bind() -> String { "0.0.0.0:8080".to_string() }
 fn default_public_base_url() -> String { "http://127.0.0.1:8080".to_string() }
 fn default_true() -> bool { true }
+fn is_false(v: &bool) -> bool { !*v }
 fn default_ctrl_port() -> u16 { 19527 }
 fn default_followup_timeout() -> u64 { 12 }
+fn default_max_followup_turns() -> u32 { 3 }
 fn default_led_listening() -> u8 { 3 }
 fn default_led_speaking_user() -> u8 { 4 }
 fn default_led_thinking() -> u8 { 2 }
@@ -1255,14 +1528,24 @@ fn default_min_speech_ms() -> u64 { 250 }
 fn default_max_audio_secs() -> u64 { 15 }
 fn default_server_vad_threshold() -> f32 { 0.5 }
 fn default_system_prompt() -> String {
-    "你是运行在家庭局域网里的中文语音助手，回复会直接通过小爱音箱朗读。请简短自然，不要输出 Markdown。控制家居优先用工具查询再执行；当用户说再见、不用了、先这样时，必须调用 end_conversation 工具并用简短告别回复。".to_string()
+    "你是运行在家庭局域网里的中文语音助手，回复会直接通过小爱音箱朗读。请简短自然，不要输出 Markdown。控制家居优先用工具查询再执行；当用户说闭嘴、别说了、不用了、不用你、退下、没事了、再见、拜拜、先这样等结束意图，或未听懂/无需追问时，必须调用 end_conversation 工具结束对话。".to_string()
+}
+
+fn clean_rule_pattern(raw: &str) -> Option<String> {
+    let clean = raw.replace(['\t', '\r', '\n'], "").trim().to_string();
+    if !clean.is_empty() && clean != "^" && clean != "=" {
+        Some(clean)
+    } else {
+        None
+    }
 }
 
 fn append_clean_rules(out: &mut Vec<String>, seen: &mut HashSet<String>, rules: &[String]) {
     for raw in rules {
-        let clean = raw.replace(['\t', '\r', '\n'], "").trim().to_string();
-        if !clean.is_empty() && clean != "^" && clean != "=" && seen.insert(clean.clone()) {
-            out.push(clean);
+        if let Some(clean) = clean_rule_pattern(raw) {
+            if seen.insert(clean.clone()) {
+                out.push(clean);
+            }
         }
     }
 }
@@ -1276,60 +1559,71 @@ mod tests {
     }
 
     #[test]
-    fn speaker_rule_policies_inherit_append_override() {
-        let mut cfg = sample_config();
-        cfg.native_hijack.enabled = true;
-        cfg.native_hijack.rules = vec!["^帮我问".into(), "厨房灯".into()];
-        cfg.llm_bypass.enabled = true;
-        cfg.llm_bypass.rules = vec!["闹钟".into(), "倒计时".into()];
+    fn legacy_plain_string_rules_and_per_keyword_routing_work() {
+        let yaml = r#"
+native_hijack:
+  enabled: true
+  include_fast_paths: false
+  rules:
+    - "^帮我问"
+    - pattern: "^问豆包"
+      enabled: true
+      speakers: ["oh2p"]
+      strip_prefix: true
+      llm_profile: "doubao"
+    - pattern: "厨房灯"
+      enabled: true
+      speakers: ["lx06"]
+    - pattern: "已停用词"
+      enabled: false
+  strip_prefixes:
+    - "帮我问一下"
+    - "帮我问"
+llm_bypass:
+  enabled: true
+  rules:
+    - "闹钟"
+    - pattern: "蓝牙"
+      enabled: true
+      speakers: ["lx06"]
+    - pattern: "勿扰"
+      enabled: false
+"#;
+        let cfg: AppConfig = serde_yaml::from_str(yaml).unwrap();
+        let lx06 = SpeakerConfig { id: "lx06".into(), ..Default::default() };
+        let oh2p = SpeakerConfig { id: "oh2p".into(), ..Default::default() };
 
-        let sp_inherit = SpeakerConfig {
-            id: "s1".into(),
-            ..Default::default()
-        };
-        assert_eq!(cfg.hijack_rules_for_speaker(&sp_inherit), vec!["^帮我问", "厨房灯"]);
-        assert_eq!(cfg.bypass_rules_for_speaker(&sp_inherit), vec!["闹钟", "倒计时"]);
+        // Legacy plain string "^帮我问" auto-inherits strip_prefix=true from strip_prefixes
+        assert!(cfg.native_hijack.rules[0].strip_prefix);
 
-        let sp_append = SpeakerConfig {
-            id: "s2".into(),
-            hijack_policy: RulePolicy::Append,
-            hijack_rules: vec!["厨房灯".into(), "^卧室问".into()],
-            bypass_policy: RulePolicy::Append,
-            bypass_rules: vec!["闹钟".into(), "蓝牙".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            cfg.hijack_rules_for_speaker(&sp_append),
-            vec!["^帮我问", "厨房灯", "^卧室问"]
-        );
-        assert_eq!(
-            cfg.bypass_rules_for_speaker(&sp_append),
-            vec!["闹钟", "倒计时", "蓝牙"]
-        );
+        assert_eq!(cfg.hijack_rules_for_speaker(&lx06), vec!["^帮我问", "厨房灯"]);
+        assert_eq!(cfg.hijack_rules_for_speaker(&oh2p), vec!["^帮我问", "^问豆包"]);
 
-        let sp_override = SpeakerConfig {
-            id: "s3".into(),
-            hijack_policy: RulePolicy::Override,
-            hijack_rules: vec!["^讲故事".into()],
-            bypass_policy: RulePolicy::Override,
-            bypass_rules: vec!["音量".into()],
-            ..Default::default()
-        };
-        assert_eq!(cfg.hijack_rules_for_speaker(&sp_override), vec!["^讲故事"]);
-        assert_eq!(cfg.bypass_rules_for_speaker(&sp_override), vec!["音量"]);
+        assert_eq!(cfg.bypass_rules_for_speaker(&lx06), vec!["闹钟", "蓝牙"]);
+        assert_eq!(cfg.bypass_rules_for_speaker(&oh2p), vec!["闹钟"]);
 
-        let sp_disabled = SpeakerConfig {
-            id: "s4".into(),
+        // Per-keyword rule matching & speaker scoping
+        let m_oh2p = cfg.match_hijack_rule(&oh2p, "问豆包今天天气。").unwrap();
+        assert_eq!(m_oh2p.llm_profile, "doubao");
+        assert!(cfg.match_hijack_rule(&lx06, "问豆包今天天气。").is_none());
+
+        // Strip prefixes per speaker
+        let prefs_oh2p = cfg.effective_strip_prefixes_for_speaker(&oh2p);
+        assert!(prefs_oh2p.contains(&"问豆包".to_string()));
+        assert!(prefs_oh2p.contains(&"帮我问".to_string()));
+        assert!(prefs_oh2p.contains(&"帮我问一下".to_string()));
+        let prefs_lx06 = cfg.effective_strip_prefixes_for_speaker(&lx06);
+        assert!(!prefs_lx06.contains(&"问豆包".to_string()));
+
+        // Speaker master switch off -> empty
+        let sp_off = SpeakerConfig {
+            id: "lx06".into(),
             partial_hijack: false,
             llm_bypass: false,
-            hijack_policy: RulePolicy::Override,
-            hijack_rules: vec!["^讲故事".into()],
-            bypass_policy: RulePolicy::Override,
-            bypass_rules: vec!["音量".into()],
             ..Default::default()
         };
-        assert!(cfg.hijack_rules_for_speaker(&sp_disabled).is_empty());
-        assert!(cfg.bypass_rules_for_speaker(&sp_disabled).is_empty());
+        assert!(cfg.hijack_rules_for_speaker(&sp_off).is_empty());
+        assert!(cfg.bypass_rules_for_speaker(&sp_off).is_empty());
     }
 
     #[test]

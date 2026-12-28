@@ -21,18 +21,21 @@
 
 ### 方式 B：命令行直接解包打补丁
 
-需要安装：`python3`、`squashfs-tools`（`unsquashfs`/`mksquashfs`）、`node`、`patch`、`openssl`。
+只需安装 `squashfs-tools`（`unsquashfs`/`mksquashfs`）与 `patch`（**无需 Node.js、无需 Python 3、无需 OpenSSL CLI**），由已编译的 `xiaoai-hub` 内置 `fw` 子命令完成全部解包、密码哈希与下载：
 
 ```bash
+# 如尚未编译，先构建 xiaoai-hub（或直接下载 Release 预编译二进制）
+cd hub && cargo build --release && cd ..
+
 cd firmware/patcher
 cp .env.example .env    # 修改 SSH_PASSWORD 为你的自定义密码
 
 # 方式 B1：对已有官方 .bin 直接解包、应用补丁并重打包
-bash src/repack-ota.sh /path/to/mico_all_xxx.bin
+../hub/target/release/xiaoai-hub fw repack /path/to/mico_all_xxx.bin
+# 或直接执行：bash src/repack-ota.sh /path/to/mico_all_xxx.bin
 
-# 方式 B2：通过小米账号拉取当前设备版本固件并打包
-npm install
-npm run build
+# 方式 B2：免小米账号一键拉取官方最新固件并打包（LX06 或 OH2P）
+MODEL=LX06 bash src/build.sh
 ```
 
 产物输出在 `firmware/patcher/assets/<固件名>/`：

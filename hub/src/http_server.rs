@@ -17,14 +17,16 @@ use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::config::{
-    detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig, LlmProtocol,
-    RulePolicy, SharedConfig, SpeakerConfig, ThinkingConfig,
+    detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig,
+    BypassRuleEntry, BypassRuleRepr, HijackRuleEntry, HijackRuleRepr, LlmProtocol, SharedConfig,
+    SpeakerConfig, ThinkingConfig,
 };
 use crate::discovery::{is_unknown_mac, parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
 use crate::llm::{sort_models_for_asr, LlmEngine};
 use crate::ota::{render_speaker_ota_hook_script, OtaManager};
 use crate::protocol::SpeakerClient;
+use crate::router::strip_hijack_prefix;
 use crate::tools::ha::HaClient;
 use crate::tools::ir::send_ir_command;
 use crate::tools::mcp::McpManager;
@@ -74,7 +76,6 @@ pub fn build_router(state: HttpState) -> Router {
             "/api/speakers/{id}/llm_profile",
             post(api_set_speaker_llm_profile),
         )
-        .route("/api/speakers/{id}/rules", post(api_set_speaker_rules))
         .route(
             "/api/speakers/{id}/partial_hijack",
             post(api_set_partial_hijack),
@@ -467,10 +468,30 @@ async fn api_get_config(State(state): State<HttpState>) -> impl IntoResponse {
     }))
 }
 
+fn validate_llm_profiles(cfg: &AppConfig) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for p in &cfg.llm_profiles {
+        let id = p.id.trim();
+        if id.is_empty() || id.eq_ignore_ascii_case("default") {
+            return Err("大模型预设 ID 不能为空且不能为 default".to_string());
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(format!("存在重复的大模型预设 ID: {id}"));
+        }
+    }
+    Ok(())
+}
+
 async fn api_put_config(
     State(state): State<HttpState>,
     Json(new_cfg): Json<AppConfig>,
 ) -> impl IntoResponse {
+    if let Err(msg) = validate_llm_profiles(&new_cfg) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": msg})),
+        );
+    }
     state
         .suppress_reload_until_ms
         .store(now_millis() + 2000, Ordering::Relaxed);
@@ -564,6 +585,12 @@ async fn api_put_config_raw(
             );
         }
     };
+    if let Err(msg) = validate_llm_profiles(&parsed) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": msg})),
+        );
+    }
     state
         .suppress_reload_until_ms
         .store(now_millis() + 2000, Ordering::Relaxed);
@@ -756,7 +783,6 @@ async fn api_get_hijack(State(state): State<HttpState>) -> impl IntoResponse {
         speakers.push(json!({
             "id": sp.id,
             "ip": sp.ip,
-            "policy": sp.hijack_policy,
             "effective_count": cfg.hijack_rules_for_speaker(sp).len(),
             "live": live
         }));
@@ -774,7 +800,7 @@ async fn api_get_hijack(State(state): State<HttpState>) -> impl IntoResponse {
 struct UpdateHijackReq {
     enabled: Option<bool>,
     include_fast_paths: Option<bool>,
-    rules: Option<Vec<String>>,
+    rules: Option<Vec<HijackRuleRepr>>,
     strip_prefixes: Option<Vec<String>>,
     continuous_dialog: Option<bool>,
     persist: Option<bool>,
@@ -792,11 +818,36 @@ async fn api_update_hijack(
         if let Some(v) = req.include_fast_paths {
             guard.native_hijack.include_fast_paths = v;
         }
-        if let Some(v) = req.rules {
-            guard.native_hijack.rules = v;
-        }
         if let Some(v) = req.strip_prefixes {
             guard.native_hijack.strip_prefixes = v;
+        }
+        if let Some(v) = req.rules {
+            let strip_set: std::collections::HashSet<String> = guard
+                .native_hijack
+                .strip_prefixes
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            guard.native_hijack.rules = v
+                .into_iter()
+                .map(|repr| match repr {
+                    HijackRuleRepr::Plain(p) => {
+                        let strip_prefix = p
+                            .trim()
+                            .strip_prefix('^')
+                            .is_some_and(|pref| strip_set.contains(pref.trim()));
+                        HijackRuleEntry {
+                            pattern: p,
+                            enabled: true,
+                            speakers: Vec::new(),
+                            strip_prefix,
+                            llm_profile: String::new(),
+                        }
+                    }
+                    HijackRuleRepr::Full(entry) => entry,
+                })
+                .collect();
         }
         if let Some(v) = req.continuous_dialog {
             guard.native_hijack.continuous_dialog = v;
@@ -918,7 +969,7 @@ async fn api_test_hijack(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<HijackTestReq>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await;
+    let cfg = state.config.read().await.clone();
     let Some(sp) = cfg.find_speaker_by_id(&id).cloned() else {
         return (
             StatusCode::NOT_FOUND,
@@ -926,7 +977,14 @@ async fn api_test_hijack(
         );
     };
     let token = cfg.server.bridge_token.clone();
-    drop(cfg);
+    let matched_rule = cfg.match_hijack_rule(&sp, &req.text);
+    let override_profile = matched_rule.and_then(|r| {
+        let p = r.llm_profile.trim();
+        if p.is_empty() { None } else { Some(p.to_string()) }
+    });
+    let (_, route_profile_name, eff_llm) = cfg.llm_config_for_turn(&sp, override_profile.as_deref());
+    let strip_prefixes = cfg.effective_strip_prefixes_for_speaker(&sp);
+    let effective_text = strip_hijack_prefix(&req.text, &strip_prefixes);
     match state
         .speaker_client
         .test_hijack(&sp.ip, sp.ctrl_port, &token, &req.text)
@@ -934,7 +992,15 @@ async fn api_test_hijack(
     {
         Ok(matched) => (
             StatusCode::OK,
-            Json(json!({"ok": true, "text": req.text, "matched": matched})),
+            Json(json!({
+                "ok": true,
+                "text": req.text,
+                "effective_text": effective_text,
+                "matched": matched,
+                "route_llm_profile": override_profile,
+                "route_profile_name": route_profile_name,
+                "route_model": eff_llm.model,
+            })),
         ),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -956,7 +1022,6 @@ async fn api_get_bypass(State(state): State<HttpState>) -> impl IntoResponse {
         speakers.push(json!({
             "id": sp.id,
             "ip": sp.ip,
-            "policy": sp.bypass_policy,
             "effective_count": cfg.bypass_rules_for_speaker(sp).len(),
             "live": live
         }));
@@ -973,7 +1038,7 @@ async fn api_get_bypass(State(state): State<HttpState>) -> impl IntoResponse {
 #[derive(Deserialize)]
 struct UpdateBypassReq {
     enabled: Option<bool>,
-    rules: Option<Vec<String>>,
+    rules: Option<Vec<BypassRuleRepr>>,
     persist: Option<bool>,
 }
 
@@ -987,7 +1052,7 @@ async fn api_update_bypass(
             guard.llm_bypass.enabled = v;
         }
         if let Some(v) = req.rules {
-            guard.llm_bypass.rules = v;
+            guard.llm_bypass.rules = v.into_iter().map(BypassRuleEntry::from).collect();
         }
         guard.clone()
     };
@@ -1202,12 +1267,8 @@ async fn list_speakers(State(state): State<HttpState>) -> impl IntoResponse {
             "online": online,
             "mode": mode,
             "partial_hijack": s.partial_hijack,
-            "hijack_policy": s.hijack_policy,
-            "hijack_rules": s.hijack_rules,
             "hijack_count": hijack_count,
             "llm_bypass": s.llm_bypass,
-            "bypass_policy": s.bypass_policy,
-            "bypass_rules": s.bypass_rules,
             "bypass_count": bypass_count,
             "llm_profile": s.llm_profile,
             "llm_profile_name": bound_pname,
@@ -1573,7 +1634,7 @@ async fn api_set_speaker_ota_hook(
         if !st.tools.ready {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "本机缺少固件重打包工具（需要 python3 / squashfs-tools / node / patch / openssl）"})),
+                Json(json!({"ok": false, "error": "本机缺少固件重打包工具（需要 squashfs-tools / patch）"})),
             );
         }
     }
@@ -1669,130 +1730,6 @@ async fn api_set_speaker_llm_profile(
             "llm_profile": sp.llm_profile,
             "llm_profile_name": pname,
             "effective_model": eff_llm.model,
-        })),
-    )
-}
-
-#[derive(Deserialize)]
-struct SetSpeakerRulesReq {
-    partial_hijack: Option<bool>,
-    hijack_policy: Option<RulePolicy>,
-    hijack_rules: Option<Vec<String>>,
-    llm_bypass: Option<bool>,
-    bypass_policy: Option<RulePolicy>,
-    bypass_rules: Option<Vec<String>>,
-}
-
-async fn api_set_speaker_rules(
-    State(state): State<HttpState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<SetSpeakerRulesReq>,
-) -> impl IntoResponse {
-    let (cfg, sp) = {
-        let mut guard = state.config.write().await;
-        let Some(sp_mut) = guard.speakers.iter_mut().find(|s| s.id == id) else {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({"ok": false, "error": "speaker not found"})),
-            );
-        };
-        if let Some(v) = req.partial_hijack {
-            sp_mut.partial_hijack = v;
-        }
-        if let Some(p) = req.hijack_policy {
-            sp_mut.hijack_policy = p;
-        }
-        if let Some(r) = req.hijack_rules {
-            sp_mut.hijack_rules = r;
-        }
-        if let Some(v) = req.llm_bypass {
-            sp_mut.llm_bypass = v;
-        }
-        if let Some(p) = req.bypass_policy {
-            sp_mut.bypass_policy = p;
-        }
-        if let Some(r) = req.bypass_rules {
-            sp_mut.bypass_rules = r;
-        }
-        let sp_clone = sp_mut.clone();
-        if sp_clone.partial_hijack {
-            guard.native_hijack.enabled = true;
-        }
-        if sp_clone.llm_bypass {
-            guard.llm_bypass.enabled = true;
-        }
-        (guard.clone(), sp_clone)
-    };
-    state
-        .suppress_reload_until_ms
-        .store(now_millis() + 2000, Ordering::Relaxed);
-    if let Err(err) = cfg.save_atomic(&state.config_path) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": err.to_string()})),
-        );
-    }
-
-    let hijack_effective = cfg.hijack_rules_for_speaker(&sp);
-    let bypass_effective = cfg.bypass_rules_for_speaker(&sp);
-    let mut sync_warnings = Vec::new();
-    let mut hijack_synced = None;
-    let mut bypass_synced = None;
-
-    if !sp.ip.trim().is_empty() {
-        match state
-            .speaker_client
-            .sync_hijack_rules(
-                &sp.ip,
-                sp.ctrl_port,
-                &cfg.server.bridge_token,
-                &hijack_effective,
-            )
-            .await
-        {
-            Ok(n) => hijack_synced = Some(n),
-            Err(e) => sync_warnings.push(format!("劫持规则下发失败: {e}")),
-        }
-        match state
-            .speaker_client
-            .sync_bypass_rules(
-                &sp.ip,
-                sp.ctrl_port,
-                &cfg.server.bridge_token,
-                &bypass_effective,
-            )
-            .await
-        {
-            Ok(n) => bypass_synced = Some(n),
-            Err(e) => sync_warnings.push(format!("放行规则下发失败: {e}")),
-        }
-    } else {
-        sync_warnings.push("音箱当前未在线，将在下次重连时自动同步".to_string());
-    }
-
-    state
-        .events
-        .push(
-            &sp.id,
-            "CONFIG",
-            format!(
-                "已更新单机规则（劫持 {} 条 / 放行 {} 条）",
-                hijack_effective.len(),
-                bypass_effective.len()
-            ),
-        )
-        .await;
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "id": sp.id,
-            "hijack_effective_count": hijack_effective.len(),
-            "bypass_effective_count": bypass_effective.len(),
-            "hijack_synced": hijack_synced,
-            "bypass_synced": bypass_synced,
-            "sync_warning": if sync_warnings.is_empty() { serde_json::Value::Null } else { json!(sync_warnings.join("；")) },
         })),
     )
 }
@@ -2365,20 +2302,18 @@ async fn api_llm_test(
     if let Some(u) = req_url {
         llm_cfg.base_url = u.to_string();
     }
-    if let Some(k) = req.api_key {
-        let trimmed_k = k.trim();
-        let same_as_orig = llm_cfg.base_url.trim_end_matches('/') == orig_base.trim_end_matches('/');
-        let same_as_global =
-            llm_cfg.base_url.trim_end_matches('/') == cfg.llm.base_url.trim_end_matches('/');
-        if !trimmed_k.is_empty() {
-            llm_cfg.api_key = trimmed_k.to_string();
-        } else if req_url.is_none() || same_as_orig {
-            llm_cfg.api_key = orig_key;
-        } else if same_as_global {
-            llm_cfg.api_key = cfg.llm.api_key.clone();
-        } else {
-            llm_cfg.api_key = String::new();
-        }
+    let req_key = req.api_key.as_deref().map(str::trim).unwrap_or("");
+    let same_as_orig = llm_cfg.base_url.trim_end_matches('/') == orig_base.trim_end_matches('/');
+    let same_as_global =
+        llm_cfg.base_url.trim_end_matches('/') == cfg.llm.base_url.trim_end_matches('/');
+    if !req_key.is_empty() {
+        llm_cfg.api_key = req_key.to_string();
+    } else if req_url.is_none() || same_as_orig {
+        llm_cfg.api_key = orig_key;
+    } else if same_as_global {
+        llm_cfg.api_key = cfg.llm.api_key.clone();
+    } else {
+        llm_cfg.api_key = String::new();
     }
     if let Some(m) = req.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         llm_cfg.model = m;
@@ -2529,7 +2464,7 @@ async fn api_ota_build(
     if !st.tools.ready {
         return Json(json!({
             "ok": false,
-            "error": "宿主机缺少打包依赖（需要 python3 / unsquashfs / mksquashfs / node / patch / openssl 且 firmware/patcher 存在）",
+            "error": "宿主机缺少打包依赖（需要 unsquashfs / mksquashfs / patch 且 firmware/patcher 存在）",
             "tools": st.tools
         }));
     }
@@ -2772,5 +2707,41 @@ mod tests {
         assert_eq!(extract_request_token(&h), Some("secret123"));
         h.insert("x-admin-token", HeaderValue::from_static("override456"));
         assert_eq!(extract_request_token(&h), Some("override456"));
+    }
+
+    #[test]
+    fn validates_llm_profile_ids() {
+        use crate::config::LlmProfileConfig;
+
+        let mut cfg: AppConfig = serde_yaml::from_str("server:\n  udp_bind: '0.0.0.0:19528'\n").unwrap();
+        let make_prof = |id: &str| LlmProfileConfig {
+            id: id.into(),
+            name: String::new(),
+            enabled: true,
+            protocol: None,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            temperature: 0.5,
+            max_tokens: 512,
+            timeout_secs: 30,
+            max_history_turns: 8,
+            session_idle_secs: 180,
+            thinking: ThinkingConfig::default(),
+            system_prompt: String::new(),
+        };
+
+        assert!(validate_llm_profiles(&cfg).is_ok());
+        cfg.llm_profiles = vec![make_prof("bedroom"), make_prof("living")];
+        assert!(validate_llm_profiles(&cfg).is_ok());
+
+        cfg.llm_profiles = vec![make_prof("default")];
+        assert!(validate_llm_profiles(&cfg).is_err());
+
+        cfg.llm_profiles = vec![make_prof("  ")];
+        assert!(validate_llm_profiles(&cfg).is_err());
+
+        cfg.llm_profiles = vec![make_prof("dup"), make_prof("dup")];
+        assert!(validate_llm_profiles(&cfg).is_err());
     }
 }

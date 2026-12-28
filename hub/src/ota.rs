@@ -622,6 +622,9 @@ impl OtaManager {
             .env("PATH", enriched_path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Ok(exe) = std::env::current_exe() {
+            cmd.env("XIAOAI_HUB_BIN", exe);
+        }
 
         let effective_pass = ssh_password_override
             .map(str::trim)
@@ -891,14 +894,7 @@ fn has_tool(name: &str) -> bool {
 }
 
 fn check_host_tools(patcher_dir: &Path) -> OtaToolsCheck {
-    let required = [
-        "python3",
-        "unsquashfs",
-        "mksquashfs",
-        "node",
-        "patch",
-        "openssl",
-    ];
+    let required = ["unsquashfs", "mksquashfs", "patch"];
     let mut tools = HashMap::new();
     let mut all_ok = true;
     for t in required {

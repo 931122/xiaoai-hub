@@ -31,16 +31,14 @@ speakers: []
   #   partial_hijack: true
   #   llm_bypass: true
   #   llm_profile: ""          # 留空使用全局默认 llm；填写 llm_profiles 中的 id 则走对应预设
-  #   hijack_policy: "inherit" # inherit (跟随全局) | append (全局+本机追加) | override (仅用本机规则)
-  #   hijack_rules: []
-  #   bypass_policy: "inherit" # inherit | append | override
-  #   bypass_rules: []
 
 dialog:
   # 播完回复后是否免二次唤醒自动进入下一轮连续对话
   continuous_dialog: true
   # 连续对话等待下一句开口的超时秒数（超时自动熄灯并恢复音乐）
   followup_timeout_secs: 12
+  # 单次唤醒后最多连续自动追问轮数（0 表示不限，默认 3 轮防止背景杂音死循环）
+  max_followup_turns: 3
   # 同步等待 TTS 播完再触发续聊/恢复音乐
   sync_tts: true
 
@@ -50,36 +48,37 @@ native_hijack:
   enabled: true
   # 若为 true 则自动同步所有 fast_paths 关键词（注意会包含"下一首/暂停播放"等，默认关闭以免抢占小爱原生音乐控制）
   include_fast_paths: false
-  # 劫持规则：默认包含匹配；^ 开头为前缀匹配；= 开头为精确匹配
+  # 劫持规则：支持简写字符串或对象（可按每条词配置启停、生效音箱、剥离前缀与指定 AI 预设）
+  # pattern 默认包含匹配；^ 开头为前缀匹配；= 开头为精确匹配
   rules:
-    - "^帮我问"
-    - "^请问"
-    - "^问一下"
-    - "^查一下"
-    - "^搜一下"
-    - "豆包"
-    - "大模型"
-    - "厨房灯"
-    - "NAS音乐"
-    - "本地音乐"
-  # 命中前缀规则后自动剥离的前缀（原厂部分劫持与全量文字模式均生效）
+    - { pattern: "^帮我问", enabled: true, strip_prefix: true }
+    - { pattern: "^请问", enabled: true, strip_prefix: true }
+    - { pattern: "^问一下", enabled: true, strip_prefix: true }
+    - { pattern: "^查一下", enabled: true }
+    - { pattern: "^搜一下", enabled: true }
+    - { pattern: "豆包", enabled: true }
+    - { pattern: "大模型", enabled: true }
+    - { pattern: "厨房灯", enabled: true }
+    - { pattern: "NAS音乐", enabled: true }
+    - { pattern: "本地音乐", enabled: true }
+    # 示例：仅卧室音箱生效，且命中后指定走 bedroom_fast 预设：
+    # - { pattern: "^问快模型", enabled: true, speakers: ["oh2p"], strip_prefix: true, llm_profile: "bedroom_fast" }
+  # 额外剥离前缀（如比规则更长的口语变体）
   strip_prefixes:
     - "帮我问一下"
-    - "帮我问"
-    - "问一下"
-    - "请问"
   # 小爱模式下单次劫持回答完是否免唤醒追问（false = 答完即保持纯原厂小爱）
   continuous_dialog: false
 
 # 全量文字（llm）模式下的原厂白名单反向放行（默认全走大模型，命中以下规则时反向放行给原厂小爱执行）
+# 同样支持简写字符串或对象（可按每条词设置 enabled 与 speakers）
 llm_bypass:
   enabled: true
   rules:
-    - "闹钟"
-    - "倒计时"
-    - "提醒我"
-    - "蓝牙"
-    - "勿扰模式"
+    - { pattern: "闹钟", enabled: true }
+    - { pattern: "倒计时", enabled: true }
+    - { pattern: "提醒我", enabled: true }
+    - { pattern: "蓝牙", enabled: true }
+    - { pattern: "勿扰模式", enabled: true }
 
 led:
   enabled: true

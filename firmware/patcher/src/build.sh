@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
+# 一键免账号下载官方最新固件并打补丁重打包。
+# 用法: MODEL=LX06 bash src/build.sh  (支持 LX06 / OH2P)
+set -eo pipefail
 
-set -e
+BASE_DIR=$(pwd)
+source "$BASE_DIR/src/hub-bin.sh"
+HUB_BIN="$(resolve_xiaoai_hub_bin)"
+export XIAOAI_HUB_BIN="$HUB_BIN"
 
-# 下载固件
-if [ -z "$CI" ]; then
-  npm run ota
-else
-  npx tsx src/ota.ts
-fi
-
-# 提取固件
-npm run extract
-
-# 打补丁
-npm run patch
-
-# 打包固件
-npm run squashfs
+MODEL="${MODEL:-LX06}"
+BIN_PATH=$("$HUB_BIN" fw download --model "$MODEL" --out-dir "$BASE_DIR/assets")
+bash "$BASE_DIR/src/repack-ota.sh" "$BIN_PATH"

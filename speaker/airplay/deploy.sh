@@ -10,7 +10,16 @@ REPO_ROOT="$(cd "$AIRPLAY_DIR/../.." && pwd)"
 ENV_FILE="$REPO_ROOT/firmware/patcher/.env"
 SSH_PASS="${SSH_PASSWORD:-}"
 if [ -z "$SSH_PASS" ] && [ -f "$ENV_FILE" ]; then
-    SSH_PASS=$(node --env-file="$ENV_FILE" -e 'process.stdout.write(process.env.SSH_PASSWORD || "open-xiaoai")')
+    if [ -f "$REPO_ROOT/firmware/patcher/src/hub-bin.sh" ]; then
+        # shellcheck source=../../firmware/patcher/src/hub-bin.sh
+        source "$REPO_ROOT/firmware/patcher/src/hub-bin.sh"
+        if HUB_BIN=$(resolve_xiaoai_hub_bin 2>/dev/null); then
+            SSH_PASS=$("$HUB_BIN" fw ssh-password get --env-file "$ENV_FILE")
+        fi
+    fi
+    if [ -z "$SSH_PASS" ]; then
+        SSH_PASS=$(awk -F= '/^[[:space:]]*(export[[:space:]]+)?SSH_PASSWORD[[:space:]]*=/{sub(/^[^=]*=/,""); gsub(/^[[:space:]]+|[[:space:]]+$|\r$/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' "$ENV_FILE")
+    fi
 fi
 export SSH_PASS="${SSH_PASS:-open-xiaoai}"
 export SPEAKER_IP

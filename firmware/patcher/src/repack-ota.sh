@@ -3,14 +3,18 @@
 set -eo pipefail
 
 BASE_DIR=$(pwd)
-INPUT_BIN="$1"
+INPUT_BIN="${1:-}"
 OUTPUT_DIR="${2:-}"
 
 if [ -z "$INPUT_BIN" ] || [ ! -f "$INPUT_BIN" ]; then
     echo "用法: bash src/repack-ota.sh <firmware.bin> [output_dir]"
-    echo "说明: 解包指定小米 OTA .bin 固件，应用补丁并重新打包为 root-patched.squashfs（同时输出配套 boot.img.encrypt）"
+    echo "说明: 解包指定小米 OTA .bin 固件，应用补丁并重新打包为 root-patched.squashfs（同时输出配套 boot.img(.encrypt)）"
     exit 1
 fi
+
+source "$BASE_DIR/src/hub-bin.sh"
+HUB_BIN="$(resolve_xiaoai_hub_bin)"
+export XIAOAI_HUB_BIN="$HUB_BIN"
 
 INPUT_BIN="$(cd "$(dirname "$INPUT_BIN")" && pwd)/$(basename "$INPUT_BIN")"
 FIRMWARE="$(basename "$INPUT_BIN" .bin)"
@@ -46,7 +50,7 @@ trap cleanup EXIT
 # 使用 -i 跳过文件名 MD5 后缀比对（仍完整校验魔数、签名长度与整包 CRC32），兼容音箱上传的 mico_ota.bin
 WORK_DIR="$BASE_DIR/temp"
 rm -rf "$WORK_DIR" && mkdir -pv "$WORK_DIR"
-python3 "$BASE_DIR/src/extract.py" -i -e "$DEST_BIN" -d "$WORK_DIR/$FIRMWARE"
+"$HUB_BIN" fw extract -i "$DEST_BIN" -d "$WORK_DIR/$FIRMWARE"
 
 MODEL=$(grep -E "option HARDWARE" "$WORK_DIR/$FIRMWARE/mico_version" | awk -F"'" '{print $2}' | tr '[:lower:]' '[:upper:]')
 VERSION=$(grep -E "option ROM" "$WORK_DIR/$FIRMWARE/mico_version" | awk -F"'" '{print $2}')

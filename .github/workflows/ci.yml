@@ -8,7 +8,7 @@ on:
 
 jobs:
   hub-test:
-    name: Hub Rust Tests & Web UI Check
+    name: Hub Rust & Firmware Patcher Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,10 +16,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: hub
-      - name: Run cargo test
+      - name: Install squashfs-tools for firmware patcher integration tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Run cargo test (unit + firmware patcher integration + web UI policy)
         working-directory: hub
         run: cargo test --locked
-      - name: Validate Web UI JS syntax & zero-emoji policy
+      - name: Validate Web UI JS syntax
         working-directory: hub
         run: |
           node -e '
@@ -28,28 +30,8 @@ jobs:
             const m = html.match(/<script>([\s\S]*?)<\/script>/);
             if (!m) { console.error("missing script tag"); process.exit(1); }
             new Function(m[1]);
-            if (/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html)) {
-              console.error("emoji found in web/index.html");
-              process.exit(1);
-            }
-            console.log("web/index.html OK");
+            console.log("web/index.html JS syntax OK");
           '
-
-  firmware-patcher-test:
-    name: Firmware Patcher Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: firmware/patcher/package-lock.json
-      - name: Install squashfs-tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
-      - name: Run patcher unit tests
-        working-directory: firmware/patcher
-        run: npm ci && node --test test/ssh-password.test.mjs
 
   speaker-hook-build:
     name: Speaker ARMv7 Hook Cross-Build
@@ -62,5 +44,20 @@ jobs:
       - name: Cross-compile libxiaoai_bridge.so & libir_fix.so
         working-directory: speaker/hook
         run: ZIG_BIN="$(which zig)" bash build.sh
-      - name: Validate speaker/init.sh syntax
-        run: sh -n speaker/init.sh
+      - name: Cross-compile LX06 USB Audio libusbvoip.so & verify assets
+        working-directory: speaker/usb-audio
+        run: ZIG_BIN="$(which zig)" bash build.sh
+      - name: Validate speaker & patcher shell script syntax
+        run: |
+          sh -n speaker/init.sh
+          sh -n speaker/usb-audio/usb_audio.sh
+          sh -n speaker/usb-audio/setusbconfig
+          bash -n speaker/deploy.sh
+          bash -n speaker/airplay/deploy.sh
+          bash -n firmware/patcher/src/hub-bin.sh
+          bash -n firmware/patcher/src/extract.sh
+          bash -n firmware/patcher/src/patch.sh
+          bash -n firmware/patcher/src/squashfs.sh
+          bash -n firmware/patcher/src/repack-ota.sh
+          bash -n firmware/patcher/src/build.sh
+          bash -n firmware/patcher/patches/LX06/05-usb-audio.sh

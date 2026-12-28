@@ -2,6 +2,7 @@ mod asr;
 mod config;
 mod discovery;
 mod events;
+mod firmware;
 mod http_server;
 mod llm;
 mod logging;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -46,11 +47,22 @@ use crate::tools::ToolContext;
 struct Cli {
     #[arg(short, long, default_value = "config.yaml")]
     config: PathBuf,
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Built-in Xiaomi firmware extract / SSH password / OTA download / repack tools
+    Fw(firmware::FwArgs),
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Some(Commands::Fw(fw_args)) = cli.command {
+        return firmware::run_cli(fw_args).await;
+    }
     let config_path = std::fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone());
     let initial_cfg = AppConfig::load(&config_path)?;
     init_logging(&initial_cfg.logging);

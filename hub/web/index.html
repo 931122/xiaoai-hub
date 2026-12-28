@@ -638,54 +638,56 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">原厂模式 · 部分文字劫持</h2>
-              <p class="card-desc">在「原厂小爱」模式下：命中下表规则时零漏音拦截并交由本服务处理，其余语句保留原厂小爱；所勾选的「剥离触发前缀」在「全量文字」与「纯音频」模式下同样自动生效</p>
+              <p class="card-desc">在「原厂小爱」模式下命中规则即零漏音拦截；每条词可独立开关、指定生效音箱，也可绑定专属 AI 预设（全量文字与纯音频模式下同样支持按词切换 AI 与剥离前缀）</p>
             </div>
             <button class="btn primary sm" onclick="saveHijackOnly()">保存并下发劫持规则</button>
           </div>
-          <div class="card-body">
-            <div class="row" style="gap:24px;">
-              <div id="hj-speaker-checks" class="row" style="gap:18px;"></div>
-              <label class="check"><input type="checkbox" id="hj-continuous" onchange="markDirty()" /> 劫持回答后开启免唤醒追问</label>
-              <label class="check"><input type="checkbox" id="hj-include-fp" onchange="markDirty()" /> 同时劫持全部快路径关键词</label>
+          <div class="card-body row-between" style="padding:11px 18px;border-bottom:1px solid var(--border);background:var(--surface-sub);">
+            <div class="row" style="gap:16px;">
+              <span class="muted" style="font-size:12px;">音箱总开关：</span>
+              <div id="hj-speaker-checks" class="row" style="gap:14px;"></div>
             </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">部分劫持规则表</h2>
-              <p class="card-desc">音箱端本地毫秒级匹配，支持自动去除句末标点</p>
+            <div class="row" style="gap:16px;">
+              <label class="check"><input type="checkbox" id="hj-continuous" onchange="markDirty()" /> 劫持后免唤醒追问</label>
+              <label class="check"><input type="checkbox" id="hj-include-fp" onchange="markDirty()" /> 自动纳入快路径词</label>
             </div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th style="width:120px;">匹配方式</th>
-                  <th>触发文字</th>
-                  <th style="width:130px;">剥离触发前缀</th>
-                  <th style="width:190px;">命中后处理</th>
-                  <th style="width:84px;">操作</th>
+                  <th style="width:52px;">启用</th>
+                  <th style="width:98px;">匹配方式</th>
+                  <th>触发词</th>
+                  <th style="width:152px;">生效音箱</th>
+                  <th style="width:92px;">剥离前缀</th>
+                  <th style="width:186px;">命中路由</th>
+                  <th style="width:68px;">操作</th>
                 </tr>
               </thead>
               <tbody id="hj-table-body"></tbody>
               <tfoot>
                 <tr class="add-row">
+                  <td><span class="muted" style="font-size:12px;">新增</span></td>
                   <td>
                     <select id="hj-new-type">
-                      <option value="^">前缀匹配</option>
-                      <option value="">包含匹配</option>
-                      <option value="=">精确匹配</option>
+                      <option value="^">前缀</option>
+                      <option value="">包含</option>
+                      <option value="=">精确</option>
                     </select>
                   </td>
                   <td>
-                    <input type="text" id="hj-new-text" placeholder="输入关键词，例如：帮我问 / 厨房灯 / 查一下" onkeydown="if(event.key==='Enter')addHijackRow()" />
+                    <input type="text" id="hj-new-text" placeholder="如：帮我问 / 问豆包 / 厨房灯" onkeydown="if(event.key==='Enter')addHijackRow()" />
                   </td>
                   <td>
-                    <label class="check"><input type="checkbox" id="hj-new-strip" /> 自动剥离</label>
+                    <select id="hj-new-speaker"></select>
                   </td>
-                  <td class="muted">按快路径或大模型路由</td>
+                  <td>
+                    <label class="check"><input type="checkbox" id="hj-new-strip" /> 剥离</label>
+                  </td>
+                  <td>
+                    <select id="hj-new-profile"></select>
+                  </td>
                   <td>
                     <button class="btn sm primary" onclick="addHijackRow()">添加</button>
                   </td>
@@ -699,37 +701,42 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">全量文字模式 · 原厂白名单反向放行</h2>
-              <p class="card-desc">在「全量文字」默认 100% 劫持给本服务的前提下，命中下表规则（如闹钟、倒计时、蓝牙）时反向放行给原厂小爱原生执行</p>
+              <p class="card-desc">在「全量文字」默认全量接管的前提下，命中下表规则（如闹钟、倒计时、蓝牙）时反向放行给原厂小爱原生执行</p>
             </div>
             <button class="btn primary sm" onclick="saveBypassOnly()">保存并下发放行规则</button>
           </div>
-          <div class="card-body" style="border-bottom:1px solid var(--border);">
-            <div id="bp-speaker-checks" class="row" style="gap:18px;"></div>
+          <div class="card-body row" style="padding:11px 18px;border-bottom:1px solid var(--border);background:var(--surface-sub);gap:16px;">
+            <span class="muted" style="font-size:12px;">音箱总开关：</span>
+            <div id="bp-speaker-checks" class="row" style="gap:14px;"></div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th style="width:120px;">匹配方式</th>
-                  <th>放行触发文字</th>
-                  <th style="width:190px;">命中后处理</th>
-                  <th style="width:84px;">操作</th>
+                  <th style="width:52px;">启用</th>
+                  <th style="width:98px;">匹配方式</th>
+                  <th>放行词</th>
+                  <th style="width:168px;">生效音箱</th>
+                  <th style="width:68px;">操作</th>
                 </tr>
               </thead>
               <tbody id="bp-table-body"></tbody>
               <tfoot>
                 <tr class="add-row">
+                  <td><span class="muted" style="font-size:12px;">新增</span></td>
                   <td>
                     <select id="bp-new-type">
-                      <option value="">包含匹配</option>
-                      <option value="^">前缀匹配</option>
-                      <option value="=">精确匹配</option>
+                      <option value="">包含</option>
+                      <option value="^">前缀</option>
+                      <option value="=">精确</option>
                     </select>
                   </td>
                   <td>
-                    <input type="text" id="bp-new-text" placeholder="输入放行给原厂小爱的词，例如：闹钟 / 倒计时 / 蓝牙" onkeydown="if(event.key==='Enter')addBypassRow()" />
+                    <input type="text" id="bp-new-text" placeholder="如：闹钟 / 倒计时 / 蓝牙" onkeydown="if(event.key==='Enter')addBypassRow()" />
                   </td>
-                  <td class="muted">反向放行给原厂小爱</td>
+                  <td>
+                    <select id="bp-new-speaker"></select>
+                  </td>
                   <td>
                     <button class="btn sm primary" onclick="addBypassRow()">添加</button>
                   </td>
@@ -737,18 +744,6 @@
               </tfoot>
             </table>
           </div>
-        </div>
-
-        <div class="card" id="sp-rules-card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">单音箱独立规则（可选）</h2>
-              <p class="card-desc">默认所有音箱跟随上方全局规则；如需让某台音箱追加专属词或完全使用独立规则，可在此单独配置并立即下发</p>
-            </div>
-            <button class="btn primary sm" onclick="saveActiveSpeakerRules()">保存并下发本机规则</button>
-          </div>
-          <div id="sp-rules-bar" class="pill-bar"></div>
-          <div id="sp-rules-body" class="card-body"></div>
         </div>
 
         <div class="card">
@@ -862,6 +857,7 @@
                   </div>
                   <div class="field"><label>Thinking Budget</label><input type="number" id="llm-thinking-budget" oninput="markDirty()" /></div>
                   <div class="field"><label>追问超时（秒）</label><input type="number" id="dlg-timeout" oninput="markDirty()" /></div>
+                  <div class="field"><label>最多连续追问轮数（0 不限）</label><input type="number" min="0" id="dlg-max-turns" oninput="markDirty()" /></div>
                   <div class="field" style="justify-content:flex-end;">
                     <div class="row">
                       <label class="check"><input type="checkbox" id="dlg-continuous" onchange="markDirty()" /> 连续对话</label>
@@ -1386,8 +1382,9 @@ let mcpTools = [];
 let lastEventId = 0;
 let eventBuffer = [];
 let isDirty = false;
+let llmProfilesDirty = false;
 let activeLlmSlot = 'default';
-let activeRuleSpeakerId = '';
+let multiSpeakerEditorKey = '';
 
 const tabTitles = {
   devices: '设备与控制',
@@ -1403,6 +1400,21 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + tab));
   document.getElementById('page-title').textContent = tabTitles[tab] || 'XiaoAI Hub';
+  if (stateCfg) {
+    if (tab === 'devices') {
+      flushActiveLlmForm();
+      renderDashboard();
+    } else if (tab === 'hijack') {
+      flushActiveLlmForm();
+      renderHijackTable();
+      renderBypassTable();
+    } else if (tab === 'services') {
+      renderLlmProfileBar();
+    } else if (tab === 'system') {
+      flushActiveLlmForm();
+      renderSpeakersCfg();
+    }
+  }
   if (tab === 'ota') {
     loadOtaStatus();
   }
@@ -1507,13 +1519,13 @@ async function reloadAll() {
     renderDashboard();
     renderHijackTable();
     renderBypassTable();
-    renderSpeakerRulesCard();
     renderMcpTable();
     renderSpeakersCfg();
     renderIrCfg();
     renderFastPaths();
     updateHijackMetric();
     markDirty(false);
+    llmProfilesDirty = false;
     if (document.getElementById('tab-ota').classList.contains('active')) {
       loadOtaStatus();
     }
@@ -1528,14 +1540,18 @@ function updateHijackMetric() {
   if (!stateCfg) return;
   const hj = stateCfg.native_hijack || {};
   let cnt = 0;
-  if (hj.enabled) {
-    const set = new Set((hj.rules || []).filter(Boolean));
+  if (hj.enabled !== false) {
+    const set = new Set();
+    (hj.rules || []).forEach(r => {
+      const e = normHijackRule(r);
+      if (e.enabled !== false && e.pattern) set.add(e.pattern);
+    });
     if (hj.include_fast_paths) {
       (stateCfg.fast_paths || []).forEach(fp => (fp.keywords || []).forEach(k => k && set.add(k)));
     }
     cnt = set.size;
   }
-  document.getElementById('m-hijack').textContent = hj.enabled ? `${cnt} 条` : '已停用';
+  document.getElementById('m-hijack').textContent = hj.enabled !== false ? `${cnt} 条` : '已停用';
 }
 
 function populateForms() {
@@ -1553,6 +1569,7 @@ function populateForms() {
   document.getElementById('dlg-continuous').checked = !!c.dialog.continuous_dialog;
   document.getElementById('dlg-sync-tts').checked = !!c.dialog.sync_tts;
   document.getElementById('dlg-timeout').value = c.dialog.followup_timeout_secs ?? 12;
+  document.getElementById('dlg-max-turns').value = c.dialog.max_followup_turns ?? 3;
 
   document.getElementById('led-enabled').checked = !!c.led.enabled;
   document.getElementById('led-listening').value = c.led.listening ?? 3;
@@ -1638,6 +1655,8 @@ function collectForms() {
   c.dialog.continuous_dialog = document.getElementById('dlg-continuous').checked;
   c.dialog.sync_tts = document.getElementById('dlg-sync-tts').checked;
   c.dialog.followup_timeout_secs = parseInt(document.getElementById('dlg-timeout').value, 10) || 12;
+  const maxTurnsParsed = parseInt(document.getElementById('dlg-max-turns').value, 10);
+  c.dialog.max_followup_turns = Number.isFinite(maxTurnsParsed) && maxTurnsParsed >= 0 ? maxTurnsParsed : 3;
 
   c.led.enabled = document.getElementById('led-enabled').checked;
   c.led.listening = parseInt(document.getElementById('led-listening').value, 10) || 3;
@@ -1826,9 +1845,6 @@ function renderDashboard() {
         sp.model ? (sp.rom ? `${sp.model} ${sp.rom}` : sp.model) : '',
         sp.mac ? `MAC ${sp.mac}` : ''
       ].filter(Boolean).join(' · ');
-      const policyBadge = (pol) => pol === 'override'
-        ? '<span class="tag info" style="margin-left:4px;">独立规则</span>'
-        : (pol === 'append' ? '<span class="tag warn" style="margin-left:4px;">+本机规则</span>' : '');
       return `
         <div class="sp-card">
           <div class="row-between">
@@ -1848,7 +1864,7 @@ function renderDashboard() {
               <button class="${m==='llm'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','llm')">全量文字</button>
               <button class="${m==='llm_audio'?'active':''}" onclick="setSpeakerMode('${esc(sp.id)}','llm_audio')">纯音频</button>
             </div>
-            <button class="btn ghost sm" onclick="openSpeakerRules('${esc(sp.id)}')">管理规则</button>
+            <button class="btn ghost sm" onclick="switchTab('hijack')">管理规则</button>
           </div>
 
           <div class="row-between" style="padding:7px 10px;background:var(--surface-sub);border:1px solid var(--border);border-radius:var(--radius-sm);">
@@ -1867,14 +1883,14 @@ function renderDashboard() {
               <label class="check">
                 <input type="checkbox" ${sp.partial_hijack?'checked':''}
                   onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
-                <span>部分文字劫持</span>${policyBadge(sp.hijack_policy)}
+                <span>部分文字劫持</span>
               </label>
               <span class="muted">${sp.partial_hijack ? `已生效 ${sp.hijack_count ?? 0} 条劫持规则` : '未勾选，纯原厂小爱'}</span>
             ` : m === 'llm' ? `
               <label class="check">
                 <input type="checkbox" ${sp.llm_bypass!==false?'checked':''}
                   onchange="toggleSpeakerLlmBypass('${esc(sp.id)}', this.checked)" />
-                <span>原厂白名单放行</span>${policyBadge(sp.bypass_policy)}
+                <span>原厂白名单放行</span>
               </label>
               <span class="muted">${sp.llm_bypass!==false ? `已全量劫持（放行 ${sp.bypass_count ?? 0} 条原厂规则）` : '已全量劫持（100% 接管）'}</span>
             ` : `
@@ -1951,7 +1967,7 @@ async function setSpeakerMode(id, mode) {
 
 async function setSpeakerLlmProfile(id, profileId) {
   try {
-    if (isDirty) await saveFullConfig(true);
+    if (isDirty && !(await saveFullConfig(true))) return;
     const r = await api(`/api/speakers/${encodeURIComponent(id)}/llm_profile`, {
       method: 'POST',
       body: JSON.stringify({ llm_profile: profileId || '' })
@@ -1974,14 +1990,6 @@ function openLlmProfiles(slot = 'default') {
   }
   switchTab('services');
   const card = document.getElementById('llm-card');
-  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-function openSpeakerRules(spId) {
-  activeRuleSpeakerId = spId || '';
-  switchTab('hijack');
-  renderSpeakerRulesCard();
-  const card = document.getElementById('sp-rules-card');
   if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -2061,65 +2069,184 @@ async function fireIr(speakerId, device, command) {
   } catch (e) { toast(e.message, true); }
 }
 
-/* Native Hijack Table */
+/* Unified Per-Keyword Native Hijack & Reverse Bypass Tables */
 function parseRule(raw) {
-  if (raw.startsWith('^')) return { type: '^', text: raw.slice(1) };
-  if (raw.startsWith('=')) return { type: '=', text: raw.slice(1) };
-  return { type: '', text: raw };
+  const s = String(raw || '');
+  if (s.startsWith('^')) return { type: '^', text: s.slice(1) };
+  if (s.startsWith('=')) return { type: '=', text: s.slice(1) };
+  return { type: '', text: s };
 }
 
-function describeRoute(ruleText) {
-  const fps = stateCfg.fast_paths || [];
+function normHijackRule(r) {
+  if (typeof r === 'string') {
+    const p = parseRule(r);
+    const strips = new Set((stateCfg && stateCfg.native_hijack && stateCfg.native_hijack.strip_prefixes) || []);
+    return {
+      pattern: r,
+      enabled: true,
+      speakers: [],
+      strip_prefix: p.type === '^' && strips.has(p.text),
+      llm_profile: ''
+    };
+  }
+  return {
+    pattern: String((r && r.pattern) || ''),
+    enabled: r && r.enabled !== false,
+    speakers: Array.isArray(r && r.speakers) ? r.speakers.filter(Boolean) : [],
+    strip_prefix: !!(r && r.strip_prefix),
+    llm_profile: String((r && r.llm_profile) || '')
+  };
+}
+
+function normBypassRule(r) {
+  if (typeof r === 'string') {
+    return { pattern: r, enabled: true, speakers: [] };
+  }
+  return {
+    pattern: String((r && r.pattern) || ''),
+    enabled: r && r.enabled !== false,
+    speakers: Array.isArray(r && r.speakers) ? r.speakers.filter(Boolean) : []
+  };
+}
+
+function describeFastPathHint(ruleText) {
+  const fps = (stateCfg && stateCfg.fast_paths) || [];
   for (const fp of fps) {
-    if ((fp.keywords || []).some(k => k.includes(ruleText) || ruleText.includes(k))) {
+    if ((fp.keywords || []).some(k => k && (k.includes(ruleText) || ruleText.includes(k)))) {
       const t = fp.action.type;
-      if (t === 'ir') return `快路径 / 红外 (${fp.action.device})`;
-      if (t === 'mode') return `快路径 / 切换模式`;
-      if (t.startsWith('music') || t === 'media') return `快路径 / 音乐控制`;
-      return '快路径';
+      if (t === 'ir') return `自动（快路径：红外 ${fp.action.device}）`;
+      if (t === 'mode') return '自动（快路径：模式切换）';
+      if (t.startsWith('music') || t === 'media') return '自动（快路径：音乐控制）';
+      return '自动（快路径）';
     }
   }
-  return '大模型 / 工具路由';
+  return '自动（跟随音箱 AI）';
+}
+
+function buildRuleSpeakerSelectHtml(speakersList, allowMulti) {
+  const allSp = (stateCfg && stateCfg.speakers) || [];
+  const list = (speakersList || []).filter(Boolean);
+  let curVal = '';
+  if (list.length === 1) curVal = list[0];
+  else if (list.length > 1) curVal = '__multi__';
+
+  const opts = [`<option value="" ${curVal === '' ? 'selected' : ''}>全部音箱</option>`];
+  for (const sp of allSp) {
+    opts.push(`<option value="${esc(sp.id)}" ${curVal === sp.id ? 'selected' : ''}>仅 ${esc(sp.name || sp.id)}</option>`);
+  }
+  if (list.length === 1 && !allSp.some(s => s.id === list[0])) {
+    opts.push(`<option value="${esc(list[0])}" selected>仅 ${esc(list[0])}</option>`);
+  }
+  if (allowMulti && (allSp.length > 2 || list.length > 1)) {
+    const multiLabel = list.length > 1
+      ? `多台（${list.map(id => { const f = allSp.find(s => s.id === id); return f ? (f.name || f.id) : id; }).join('、')}）`
+      : '选择多台音箱...';
+    opts.push(`<option value="__multi__" ${curVal === '__multi__' ? 'selected' : ''}>${esc(multiLabel)}</option>`);
+  }
+  return opts.join('');
+}
+
+function buildRuleRouteOptionsHtml(ruleText, selectedProfile) {
+  const profiles = (stateCfg && stateCfg.llm_profiles) || [];
+  const autoLabel = ruleText ? describeFastPathHint(ruleText) : '自动（跟随音箱 AI）';
+  const opts = [`<option value="" ${!selectedProfile ? 'selected' : ''}>${esc(autoLabel)}</option>`];
+  let found = !selectedProfile;
+  for (const p of profiles) {
+    if (selectedProfile === p.id) found = true;
+    const label = (p.name || '').trim() || p.id;
+    opts.push(`<option value="${esc(p.id)}" ${selectedProfile === p.id ? 'selected' : ''}>指定 AI：${esc(label)}</option>`);
+  }
+  if (!found && selectedProfile) {
+    opts.push(`<option value="${esc(selectedProfile)}" selected>指定 AI：${esc(selectedProfile)}（缺失）</option>`);
+  }
+  return opts.join('');
+}
+
+function renderRuleMultiSpeakerBox(kind, index, selectedList) {
+  const key = `${kind}:${index}`;
+  if (multiSpeakerEditorKey !== key) return '';
+  const allSp = (stateCfg && stateCfg.speakers) || [];
+  const set = new Set(selectedList || []);
+  return `
+    <div class="row" style="margin-top:6px;gap:8px;">
+      ${allSp.map(sp => `
+        <label class="check" style="font-size:12px;">
+          <input type="checkbox" ${set.has(sp.id) ? 'checked' : ''}
+            onchange="toggleRuleSpeakerMember('${kind}', ${index}, '${esc(sp.id)}', this.checked)" />
+          <span>${esc(sp.name || sp.id)}</span>
+        </label>
+      `).join('')}
+      <button type="button" class="btn ghost sm" style="padding:1px 6px;" onclick="multiSpeakerEditorKey='';${kind==='hijack'?'renderHijackTable()':'renderBypassTable()'}">完成</button>
+    </div>
+  `;
 }
 
 function renderHijackTable() {
+  stateCfg.native_hijack = stateCfg.native_hijack || { enabled: true, rules: [], strip_prefixes: [] };
+  stateCfg.native_hijack.rules = (stateCfg.native_hijack.rules || []).map(normHijackRule);
+
   const spChecks = document.getElementById('hj-speaker-checks');
   spChecks.innerHTML = (liveSpeakers || []).map(sp => `
     <label class="check">
       <input type="checkbox" ${sp.partial_hijack?'checked':''}
         onchange="toggleSpeakerPartialHijack('${esc(sp.id)}', this.checked)" />
-      <span>${esc(sp.name)}（${esc(sp.id)}）部分文字劫持</span>
+      <span>${esc(sp.name)}（${esc(sp.id)}）</span>
     </label>
-  `).join('');
+  `).join('') || '<span class="muted">暂无绑定音箱</span>';
+
+  const newSpSel = document.getElementById('hj-new-speaker');
+  if (newSpSel) {
+    const prev = newSpSel.value;
+    newSpSel.innerHTML = buildRuleSpeakerSelectHtml(prev ? [prev] : [], false);
+    if (prev && [...newSpSel.options].some(o => o.value === prev)) newSpSel.value = prev;
+  }
+  const newProfSel = document.getElementById('hj-new-profile');
+  if (newProfSel) {
+    const prev = newProfSel.value;
+    newProfSel.innerHTML = buildRuleRouteOptionsHtml('', prev);
+  }
 
   const tbody = document.getElementById('hj-table-body');
-  const rules = (stateCfg.native_hijack && stateCfg.native_hijack.rules) || [];
-  const strips = new Set((stateCfg.native_hijack && stateCfg.native_hijack.strip_prefixes) || []);
+  const rules = stateCfg.native_hijack.rules;
 
   if (!rules.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted">暂无劫持规则，请在下方添加。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">暂无劫持规则，请在下方添加。</td></tr>';
   } else {
-    tbody.innerHTML = rules.map((raw, i) => {
-      const p = parseRule(raw);
-      const isStripped = strips.has(p.text);
+    tbody.innerHTML = rules.map((entry, i) => {
+      const p = parseRule(entry.pattern);
+      const dimmed = entry.enabled === false ? 'style="opacity:0.55;"' : '';
       return `
-        <tr>
+        <tr ${dimmed}>
+          <td>
+            <input type="checkbox" ${entry.enabled !== false ? 'checked' : ''}
+              onchange="setHijackRuleField(${i}, 'enabled', this.checked)" />
+          </td>
           <td>
             <select onchange="updateHijackRow(${i}, this.value, null)">
-              <option value="^" ${p.type==='^'?'selected':''}>前缀匹配</option>
-              <option value="" ${p.type===''?'selected':''}>包含匹配</option>
-              <option value="=" ${p.type==='='?'selected':''}>精确匹配</option>
+              <option value="^" ${p.type==='^'?'selected':''}>前缀</option>
+              <option value="" ${p.type===''?'selected':''}>包含</option>
+              <option value="=" ${p.type==='='?'selected':''}>精确</option>
             </select>
           </td>
           <td>
             <input type="text" value="${esc(p.text)}" onchange="updateHijackRow(${i}, null, this.value)" />
           </td>
           <td>
+            <select onchange="onRuleSpeakerSelectChange('hijack', ${i}, this.value)">
+              ${buildRuleSpeakerSelectHtml(entry.speakers, true)}
+            </select>
+            ${renderRuleMultiSpeakerBox('hijack', i, entry.speakers)}
+          </td>
+          <td>
             ${p.type === '^'
-              ? `<label class="check"><input type="checkbox" ${isStripped?'checked':''} onchange="toggleStripPrefix('${esc(p.text)}', this.checked)" /> 剥离前缀</label>`
+              ? `<label class="check"><input type="checkbox" ${entry.strip_prefix?'checked':''} onchange="setHijackRuleStrip(${i}, this.checked)" /> 剥离</label>`
               : '<span class="muted">-</span>'}
           </td>
-          <td><span class="tag">${esc(describeRoute(p.text))}</span></td>
+          <td>
+            <select onchange="setHijackRuleField(${i}, 'llm_profile', this.value)">
+              ${buildRuleRouteOptionsHtml(p.text, entry.llm_profile || '')}
+            </select>
+          </td>
           <td><button class="btn sm danger" onclick="deleteHijackRow(${i})">删除</button></td>
         </tr>
       `;
@@ -2128,13 +2255,36 @@ function renderHijackTable() {
   updateHijackMetric();
 }
 
+function setHijackRuleField(index, field, val) {
+  const entry = stateCfg.native_hijack.rules[index];
+  if (!entry) return;
+  entry[field] = val;
+  markDirty();
+  renderHijackTable();
+}
+
+function setHijackRuleStrip(index, enabled) {
+  const entry = stateCfg.native_hijack.rules[index];
+  if (!entry) return;
+  entry.strip_prefix = enabled;
+  const p = parseRule(entry.pattern);
+  stateCfg.native_hijack.strip_prefixes = stateCfg.native_hijack.strip_prefixes || [];
+  const arr = stateCfg.native_hijack.strip_prefixes;
+  const idx = arr.indexOf(p.text);
+  if (!enabled && idx >= 0) arr.splice(idx, 1);
+  markDirty();
+}
+
 function updateHijackRow(index, newType, newText) {
-  const cur = parseRule(stateCfg.native_hijack.rules[index]);
+  const entry = stateCfg.native_hijack.rules[index];
+  if (!entry) return;
+  const cur = parseRule(entry.pattern);
   const oldText = cur.text;
   const type = newType !== null ? newType : cur.type;
   const text = (newText !== null ? newText : cur.text).trim();
   if (!text) return;
-  stateCfg.native_hijack.rules[index] = type + text;
+  entry.pattern = type + text;
+  if (type !== '^') entry.strip_prefix = false;
   if (oldText !== text && stateCfg.native_hijack.strip_prefixes) {
     const idx = stateCfg.native_hijack.strip_prefixes.indexOf(oldText);
     if (idx >= 0) stateCfg.native_hijack.strip_prefixes[idx] = text;
@@ -2143,29 +2293,50 @@ function updateHijackRow(index, newType, newText) {
   renderHijackTable();
 }
 
-function toggleStripPrefix(text, enabled) {
-  stateCfg.native_hijack.strip_prefixes = stateCfg.native_hijack.strip_prefixes || [];
-  const arr = stateCfg.native_hijack.strip_prefixes;
-  const idx = arr.indexOf(text);
-  if (enabled && idx < 0) arr.push(text);
-  if (!enabled && idx >= 0) arr.splice(idx, 1);
+function onRuleSpeakerSelectChange(kind, index, val) {
+  const list = kind === 'hijack' ? stateCfg.native_hijack.rules : stateCfg.llm_bypass.rules;
+  const entry = list[index];
+  if (!entry) return;
+  if (val === '__multi__') {
+    multiSpeakerEditorKey = `${kind}:${index}`;
+    if (kind === 'hijack') renderHijackTable(); else renderBypassTable();
+    return;
+  }
+  multiSpeakerEditorKey = '';
+  entry.speakers = val ? [val] : [];
   markDirty();
+  if (kind === 'hijack') renderHijackTable(); else renderBypassTable();
+}
+
+function toggleRuleSpeakerMember(kind, index, speakerId, checked) {
+  const list = kind === 'hijack' ? stateCfg.native_hijack.rules : stateCfg.llm_bypass.rules;
+  const entry = list[index];
+  if (!entry) return;
+  const allIds = (stateCfg.speakers || []).map(s => s.id);
+  const set = new Set(entry.speakers || []);
+  if (checked) set.add(speakerId); else set.delete(speakerId);
+  entry.speakers = (set.size === 0 || (allIds.length > 0 && set.size === allIds.length)) ? [] : [...set];
+  markDirty();
+  if (kind === 'hijack') renderHijackTable(); else renderBypassTable();
 }
 
 function addHijackRow() {
   const type = document.getElementById('hj-new-type').value;
   const inp = document.getElementById('hj-new-text');
   const strip = document.getElementById('hj-new-strip').checked;
+  const spVal = document.getElementById('hj-new-speaker').value;
+  const profVal = document.getElementById('hj-new-profile').value;
   const text = inp.value.trim();
   if (!text) return;
-  const rule = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
-  stateCfg.native_hijack.rules = stateCfg.native_hijack.rules || [];
-  if (!stateCfg.native_hijack.rules.includes(rule)) {
-    stateCfg.native_hijack.rules.push(rule);
-  }
-  if (strip && rule.startsWith('^')) {
-    toggleStripPrefix(rule.slice(1), true);
-  }
+  const pattern = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
+  stateCfg.native_hijack.rules = (stateCfg.native_hijack.rules || []).map(normHijackRule);
+  stateCfg.native_hijack.rules.push({
+    pattern,
+    enabled: true,
+    speakers: spVal ? [spVal] : [],
+    strip_prefix: pattern.startsWith('^') && strip,
+    llm_profile: profVal || ''
+  });
   inp.value = '';
   document.getElementById('hj-new-strip').checked = false;
   markDirty();
@@ -2173,12 +2344,16 @@ function addHijackRow() {
 }
 
 function deleteHijackRow(index) {
-  const p = parseRule(stateCfg.native_hijack.rules[index]);
-  stateCfg.native_hijack.rules.splice(index, 1);
-  if (stateCfg.native_hijack.strip_prefixes) {
-    const idx = stateCfg.native_hijack.strip_prefixes.indexOf(p.text);
-    if (idx >= 0) stateCfg.native_hijack.strip_prefixes.splice(idx, 1);
+  const entry = stateCfg.native_hijack.rules[index];
+  if (entry) {
+    const p = parseRule(entry.pattern);
+    if (stateCfg.native_hijack.strip_prefixes) {
+      const idx = stateCfg.native_hijack.strip_prefixes.indexOf(p.text);
+      if (idx >= 0) stateCfg.native_hijack.strip_prefixes.splice(idx, 1);
+    }
   }
+  stateCfg.native_hijack.rules.splice(index, 1);
+  multiSpeakerEditorKey = '';
   markDirty();
   renderHijackTable();
 }
@@ -2186,59 +2361,93 @@ function deleteHijackRow(index) {
 async function saveHijackOnly() {
   collectForms();
   try {
+    if (llmProfilesDirty && !(await saveFullConfig(true))) return;
     const r = await api('/api/hijack', {
       method: 'POST',
       body: JSON.stringify({ ...stateCfg.native_hijack, persist: true })
     });
-    toast(`已保存并下发 ${r.effective_count} 条劫持规则`);
+    const perSp = (r.results || [])
+      .filter(x => x.ok)
+      .map(x => `${x.id} ${x.synced}条`)
+      .join(' / ');
+    toast(perSp ? `已保存并下发劫持规则（${perSp}）` : `已保存并下发 ${r.effective_count} 条劫持规则`);
     await reloadAll();
   } catch (e) { toast('保存失败：' + e.message, true); }
 }
 
 function renderBypassTable() {
   stateCfg.llm_bypass = stateCfg.llm_bypass || { enabled: true, rules: [] };
+  stateCfg.llm_bypass.rules = (stateCfg.llm_bypass.rules || []).map(normBypassRule);
+
   const spChecks = document.getElementById('bp-speaker-checks');
   spChecks.innerHTML = (liveSpeakers || []).map(sp => `
     <label class="check">
       <input type="checkbox" ${sp.llm_bypass!==false?'checked':''}
         onchange="toggleSpeakerLlmBypass('${esc(sp.id)}', this.checked)" />
-      <span>${esc(sp.name)}（${esc(sp.id)}）原厂白名单放行</span>
+      <span>${esc(sp.name)}（${esc(sp.id)}）</span>
     </label>
-  `).join('');
+  `).join('') || '<span class="muted">暂无绑定音箱</span>';
+
+  const newSpSel = document.getElementById('bp-new-speaker');
+  if (newSpSel) {
+    const prev = newSpSel.value;
+    newSpSel.innerHTML = buildRuleSpeakerSelectHtml(prev ? [prev] : [], false);
+    if (prev && [...newSpSel.options].some(o => o.value === prev)) newSpSel.value = prev;
+  }
 
   const tbody = document.getElementById('bp-table-body');
-  const rules = stateCfg.llm_bypass.rules || [];
+  const rules = stateCfg.llm_bypass.rules;
   if (!rules.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="muted">暂无放行规则（全量文字模式下将 100% 全部劫持给本服务）。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">暂无放行规则（全量文字模式下将 100% 全部劫持给本服务）。</td></tr>';
     return;
   }
-  tbody.innerHTML = rules.map((raw, i) => {
-    const p = parseRule(raw);
+  tbody.innerHTML = rules.map((entry, i) => {
+    const p = parseRule(entry.pattern);
+    const dimmed = entry.enabled === false ? 'style="opacity:0.55;"' : '';
     return `
-      <tr>
+      <tr ${dimmed}>
+        <td>
+          <input type="checkbox" ${entry.enabled !== false ? 'checked' : ''}
+            onchange="setBypassRuleEnabled(${i}, this.checked)" />
+        </td>
         <td>
           <select onchange="updateBypassRow(${i}, this.value, null)">
-            <option value="" ${p.type===''?'selected':''}>包含匹配</option>
-            <option value="^" ${p.type==='^'?'selected':''}>前缀匹配</option>
-            <option value="=" ${p.type==='='?'selected':''}>精确匹配</option>
+            <option value="" ${p.type===''?'selected':''}>包含</option>
+            <option value="^" ${p.type==='^'?'selected':''}>前缀</option>
+            <option value="=" ${p.type==='='?'selected':''}>精确</option>
           </select>
         </td>
         <td>
           <input type="text" value="${esc(p.text)}" onchange="updateBypassRow(${i}, null, this.value)" />
         </td>
-        <td><span class="tag warn">反向放行给原厂小爱</span></td>
+        <td>
+          <select onchange="onRuleSpeakerSelectChange('bypass', ${i}, this.value)">
+            ${buildRuleSpeakerSelectHtml(entry.speakers, true)}
+          </select>
+          ${renderRuleMultiSpeakerBox('bypass', i, entry.speakers)}
+        </td>
         <td><button class="btn sm danger" onclick="deleteBypassRow(${i})">删除</button></td>
       </tr>
     `;
   }).join('');
 }
 
+function setBypassRuleEnabled(index, enabled) {
+  const entry = stateCfg.llm_bypass.rules[index];
+  if (!entry) return;
+  entry.enabled = enabled;
+  markDirty();
+  renderBypassTable();
+}
+
 function updateBypassRow(index, newType, newText) {
-  const cur = parseRule(stateCfg.llm_bypass.rules[index]);
+  const entry = stateCfg.llm_bypass.rules[index];
+  if (!entry) return;
+  const cur = parseRule(entry.pattern);
   const type = newType !== null ? newType : cur.type;
   const text = (newText !== null ? newText : cur.text).trim();
   if (!text) return;
-  stateCfg.llm_bypass.rules[index] = type + text;
+  entry.pattern = type + text;
   markDirty();
   renderBypassTable();
 }
@@ -2246,14 +2455,17 @@ function updateBypassRow(index, newType, newText) {
 function addBypassRow() {
   const type = document.getElementById('bp-new-type').value;
   const inp = document.getElementById('bp-new-text');
+  const spVal = document.getElementById('bp-new-speaker').value;
   const text = inp.value.trim();
   if (!text) return;
-  const rule = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
+  const pattern = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
   stateCfg.llm_bypass = stateCfg.llm_bypass || { enabled: true, rules: [] };
-  stateCfg.llm_bypass.rules = stateCfg.llm_bypass.rules || [];
-  if (!stateCfg.llm_bypass.rules.includes(rule)) {
-    stateCfg.llm_bypass.rules.push(rule);
-  }
+  stateCfg.llm_bypass.rules = (stateCfg.llm_bypass.rules || []).map(normBypassRule);
+  stateCfg.llm_bypass.rules.push({
+    pattern,
+    enabled: true,
+    speakers: spVal ? [spVal] : []
+  });
   inp.value = '';
   markDirty();
   renderBypassTable();
@@ -2261,6 +2473,7 @@ function addBypassRow() {
 
 function deleteBypassRow(index) {
   stateCfg.llm_bypass.rules.splice(index, 1);
+  multiSpeakerEditorKey = '';
   markDirty();
   renderBypassTable();
 }
@@ -2274,227 +2487,13 @@ async function saveBypassOnly() {
       method: 'POST',
       body: JSON.stringify({ ...stateCfg.llm_bypass, persist: true })
     });
-    toast(`已保存并下发 ${r.effective_count} 条原厂放行规则`);
+    const perSp = (r.results || [])
+      .filter(x => x.ok)
+      .map(x => `${x.id} ${x.synced}条`)
+      .join(' / ');
+    toast(perSp ? `已保存并下发放行规则（${perSp}）` : `已保存并下发 ${r.effective_count} 条原厂放行规则`);
     await reloadAll();
   } catch (e) { toast('保存失败：' + e.message, true); }
-}
-
-/* Per-Speaker Independent Hijack & Bypass Rules */
-function getGlobalRuleCounts() {
-  const hj = (stateCfg && stateCfg.native_hijack) || {};
-  const hjSet = new Set((hj.rules || []).filter(Boolean));
-  if (hj.include_fast_paths) {
-    ((stateCfg && stateCfg.fast_paths) || []).forEach(fp => (fp.keywords || []).forEach(k => k && hjSet.add(k)));
-  }
-  const bp = (stateCfg && stateCfg.llm_bypass) || {};
-  const bpSet = new Set((bp.rules || []).filter(Boolean));
-  return { hijack: hj.enabled !== false ? hjSet.size : 0, bypass: bp.enabled !== false ? bpSet.size : 0 };
-}
-
-function renderSpeakerRulesCard() {
-  const bar = document.getElementById('sp-rules-bar');
-  const body = document.getElementById('sp-rules-body');
-  if (!bar || !body || !stateCfg) return;
-  const speakers = stateCfg.speakers || [];
-  if (!speakers.length) {
-    bar.innerHTML = '';
-    body.innerHTML = '<div class="muted">尚未绑定音箱，绑定后可在此按单台音箱定制劫持与放行规则。</div>';
-    return;
-  }
-  if (!activeRuleSpeakerId || !speakers.some(s => s.id === activeRuleSpeakerId)) {
-    activeRuleSpeakerId = speakers[0].id;
-  }
-  const spIdx = speakers.findIndex(s => s.id === activeRuleSpeakerId);
-  const sp = speakers[spIdx];
-  sp.hijack_policy = sp.hijack_policy || 'inherit';
-  sp.hijack_rules = sp.hijack_rules || [];
-  sp.bypass_policy = sp.bypass_policy || 'inherit';
-  sp.bypass_rules = sp.bypass_rules || [];
-
-  bar.innerHTML = `<div class="pill-list">${speakers.map(s => {
-    const customized = (s.hijack_policy && s.hijack_policy !== 'inherit') || (s.bypass_policy && s.bypass_policy !== 'inherit');
-    return `<button type="button" class="pill-btn ${s.id === sp.id ? 'active' : ''}" onclick="selectRuleSpeaker('${esc(s.id)}')">
-      ${esc(s.name)}（${esc(s.id)}）${customized ? ' · 已自定义' : ''}
-    </button>`;
-  }).join('')}</div>`;
-
-  const counts = getGlobalRuleCounts();
-
-  const renderRuleSubPanel = (kind) => {
-    const isHijack = kind === 'hijack';
-    const title = isHijack ? '原厂模式 · 部分文字劫持' : '全量文字模式 · 原厂放行白名单';
-    const toggleKey = isHijack ? 'partial_hijack' : 'llm_bypass';
-    const policyKey = isHijack ? 'hijack_policy' : 'bypass_policy';
-    const rulesKey = isHijack ? 'hijack_rules' : 'bypass_rules';
-    const enabled = sp[toggleKey] !== false;
-    const policy = sp[policyKey] || 'inherit';
-    const rules = sp[rulesKey] || [];
-    const globalCount = isHijack ? counts.hijack : counts.bypass;
-    const defaultType = isHijack ? '^' : '';
-    const placeholder = isHijack ? '如：帮我问 / 卧室灯' : '如：闹钟 / 倒计时 / 蓝牙';
-
-    let detailHtml = '';
-    if (policy === 'inherit') {
-      detailHtml = `<div class="muted" style="font-size:12.5px;margin-top:8px;">
-        当前继承上方全局规则（共 ${globalCount} 条）；切换为「追加」或「独立」可为本机单独维护规则。
-      </div>`;
-    } else {
-      const rowsHtml = rules.length ? rules.map((raw, rIdx) => {
-        const p = parseRule(raw);
-        return `
-          <tr>
-            <td style="width:104px;padding:6px 8px;">
-              <select style="padding:4px 6px;font-size:12px;" onchange="updateSpeakerRuleRow('${kind}',${rIdx},this.value,null)">
-                <option value="^" ${p.type==='^'?'selected':''}>前缀</option>
-                <option value="" ${p.type===''?'selected':''}>包含</option>
-                <option value="=" ${p.type==='='?'selected':''}>精确</option>
-              </select>
-            </td>
-            <td style="padding:6px 8px;">
-              <input type="text" style="padding:4px 8px;font-size:12.5px;" value="${esc(p.text)}" onchange="updateSpeakerRuleRow('${kind}',${rIdx},null,this.value)" />
-            </td>
-            <td style="width:62px;padding:6px 8px;">
-              <button type="button" class="btn sm danger" onclick="deleteSpeakerRuleRow('${kind}',${rIdx})">删除</button>
-            </td>
-          </tr>
-        `;
-      }).join('') : `<tr><td colspan="3" class="muted" style="padding:8px;">暂无本机规则，请在下方添加</td></tr>`;
-
-      detailHtml = `
-        <div class="muted" style="font-size:12px;margin:8px 0;">
-          ${policy === 'append' ? `在全局 ${globalCount} 条规则基础上，额外追加以下本机规则：` : '完全忽略全局规则，本机仅生效以下独立规则：'}
-        </div>
-        <div class="table-wrap" style="border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);">
-          <table>
-            <tbody>${rowsHtml}</tbody>
-            <tfoot>
-              <tr class="add-row">
-                <td style="width:104px;padding:6px 8px;">
-                  <select id="sp-rule-new-type-${kind}" style="padding:4px 6px;font-size:12px;">
-                    <option value="^" ${defaultType==='^'?'selected':''}>前缀</option>
-                    <option value="" ${defaultType===''?'selected':''}>包含</option>
-                    <option value="=">精确</option>
-                  </select>
-                </td>
-                <td style="padding:6px 8px;">
-                  <input type="text" id="sp-rule-new-text-${kind}" style="padding:4px 8px;font-size:12.5px;" placeholder="${placeholder}" onkeydown="if(event.key==='Enter')addSpeakerRuleRow('${kind}')" />
-                </td>
-                <td style="width:62px;padding:6px 8px;">
-                  <button type="button" class="btn sm primary" onclick="addSpeakerRuleRow('${kind}')">添加</button>
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      `;
-    }
-
-    return `
-      <div class="sub-panel">
-        <div class="row-between" style="margin-bottom:10px;">
-          <h4 style="margin:0;">${title}</h4>
-          <label class="check">
-            <input type="checkbox" ${enabled?'checked':''} onchange="setSpeakerRuleField('${toggleKey}', this.checked)" />
-            <span>启用</span>
-          </label>
-        </div>
-        <div class="field" style="margin-bottom:0;">
-          <label>规则策略</label>
-          <select onchange="setSpeakerRuleField('${policyKey}', this.value)">
-            <option value="inherit" ${policy==='inherit'?'selected':''}>跟随全局规则</option>
-            <option value="append" ${policy==='append'?'selected':''}>全局规则 + 本机追加</option>
-            <option value="override" ${policy==='override'?'selected':''}>仅用本机独立规则</option>
-          </select>
-        </div>
-        ${detailHtml}
-      </div>
-    `;
-  };
-
-  body.innerHTML = `<div class="grid-2">${renderRuleSubPanel('hijack')}${renderRuleSubPanel('bypass')}</div>`;
-}
-
-function getActiveRuleSpeaker() {
-  if (!stateCfg || !stateCfg.speakers) return null;
-  return stateCfg.speakers.find(s => s.id === activeRuleSpeakerId) || null;
-}
-
-function selectRuleSpeaker(id) {
-  activeRuleSpeakerId = id;
-  renderSpeakerRulesCard();
-}
-
-function setSpeakerRuleField(field, val) {
-  const sp = getActiveRuleSpeaker();
-  if (!sp) return;
-  sp[field] = val;
-  markDirty();
-  renderSpeakerRulesCard();
-}
-
-function addSpeakerRuleRow(kind) {
-  const sp = getActiveRuleSpeaker();
-  if (!sp) return;
-  const typeEl = document.getElementById(`sp-rule-new-type-${kind}`);
-  const textEl = document.getElementById(`sp-rule-new-text-${kind}`);
-  const text = (textEl && textEl.value || '').trim();
-  if (!text) return;
-  const type = typeEl ? typeEl.value : '';
-  const rule = (text.startsWith('^') || text.startsWith('=')) ? text : (type + text);
-  const key = kind === 'hijack' ? 'hijack_rules' : 'bypass_rules';
-  sp[key] = sp[key] || [];
-  if (!sp[key].includes(rule)) sp[key].push(rule);
-  textEl.value = '';
-  markDirty();
-  renderSpeakerRulesCard();
-}
-
-function updateSpeakerRuleRow(kind, idx, newType, newText) {
-  const sp = getActiveRuleSpeaker();
-  if (!sp) return;
-  const key = kind === 'hijack' ? 'hijack_rules' : 'bypass_rules';
-  const cur = parseRule((sp[key] || [])[idx] || '');
-  const type = newType !== null ? newType : cur.type;
-  const text = (newText !== null ? newText : cur.text).trim();
-  if (!text) return;
-  sp[key][idx] = type + text;
-  markDirty();
-  renderSpeakerRulesCard();
-}
-
-function deleteSpeakerRuleRow(kind, idx) {
-  const sp = getActiveRuleSpeaker();
-  if (!sp) return;
-  const key = kind === 'hijack' ? 'hijack_rules' : 'bypass_rules';
-  (sp[key] || []).splice(idx, 1);
-  markDirty();
-  renderSpeakerRulesCard();
-}
-
-async function saveActiveSpeakerRules() {
-  const sp = getActiveRuleSpeaker();
-  if (!sp) return;
-  try {
-    const r = await api(`/api/speakers/${encodeURIComponent(sp.id)}/rules`, {
-      method: 'POST',
-      body: JSON.stringify({
-        partial_hijack: sp.partial_hijack !== false,
-        hijack_policy: sp.hijack_policy || 'inherit',
-        hijack_rules: sp.hijack_rules || [],
-        llm_bypass: sp.llm_bypass !== false,
-        bypass_policy: sp.bypass_policy || 'inherit',
-        bypass_rules: sp.bypass_rules || []
-      })
-    });
-    if (r.sync_warning) {
-      toast(`已保存 ${sp.name} 规则（${r.sync_warning}）`);
-    } else {
-      toast(`已保存并下发 ${sp.name} 规则（劫持 ${r.hijack_effective_count} 条 / 放行 ${r.bypass_effective_count} 条）`);
-    }
-    await reloadAll();
-  } catch (e) {
-    toast('保存本机规则失败：' + e.message, true);
-  }
 }
 
 async function runHijackTest() {
@@ -2513,9 +2512,19 @@ async function runHijackTest() {
         ? `<span class="tag warn">命中放行白名单：全量文字模式下将反向交回原厂小爱执行</span>`
         : `<span class="tag ok">未命中放行：全量文字模式下由本服务劫持处理</span>`;
     } else {
-      document.getElementById('hj-test-result').innerHTML = r.matched
-        ? `<span class="tag ok">命中部分劫持：原厂小爱模式下将静音拦截，转交本服务处理</span>`
-        : `<span class="tag">未命中劫持：原厂小爱模式下保持原厂正常响应</span>`;
+      if (r.matched) {
+        const routeHint = r.route_llm_profile
+          ? `指定 AI「${esc(r.route_profile_name || r.route_llm_profile)}」（${esc(r.route_model || '')}）`
+          : `快路径或音箱默认 AI（${esc(r.route_model || '未配置')}）`;
+        const stripHint = r.effective_text && r.effective_text !== r.text
+          ? ` · 剥离前缀后：「${esc(r.effective_text)}」`
+          : '';
+        document.getElementById('hj-test-result').innerHTML =
+          `<span class="tag ok">命中部分劫持</span> <span class="muted">将静音拦截，转交 ${routeHint}${stripHint}</span>`;
+      } else {
+        document.getElementById('hj-test-result').innerHTML =
+          `<span class="tag">未命中劫持：原厂小爱模式下保持原厂正常响应</span>`;
+      }
     }
   } catch (e) {
     document.getElementById('hj-test-result').innerHTML = `<span class="tag err">校验失败：${esc(e.message)}</span>`;
@@ -2554,7 +2563,7 @@ function addMcpServer() {
 
 async function refreshMcp() {
   try {
-    if (isDirty) await saveFullConfig(true);
+    if (isDirty && !(await saveFullConfig(true))) return;
     const r = await api('/api/mcp/refresh', { method: 'POST' });
     mcpTools = r.tools || [];
     document.getElementById('m-mcp').textContent = String(mcpTools.length);
@@ -2600,8 +2609,7 @@ function renderSpeakersCfg() {
 function addSpeakerRow() {
   stateCfg.speakers.push({
     id: 'oh2p', name: 'Xiaomi智能音箱Pro', room: '卧室', ip: '', mac: '', model: 'OH2P',
-    ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true,
-    llm_profile: '', hijack_policy: 'inherit', hijack_rules: [], bypass_policy: 'inherit', bypass_rules: []
+    ctrl_port: 19527, mode: '', partial_hijack: true, llm_bypass: true, llm_profile: ''
   });
   markDirty();
   renderSpeakersCfg();
@@ -2805,7 +2813,7 @@ function addFastPath() {
 /* Music & Netease */
 async function rescanMusic() {
   try {
-    if (isDirty) await saveFullConfig(true);
+    if (isDirty && !(await saveFullConfig(true))) return;
     const r = await api('/api/music/rescan', { method: 'POST' });
     document.getElementById('m-tracks').textContent = String(r.local_tracks);
     toast(`扫描完成，共 ${r.local_tracks} 首曲目`);
@@ -2814,7 +2822,7 @@ async function rescanMusic() {
 
 async function sendNeteaseCode() {
   try {
-    await saveFullConfig(true);
+    if (!(await saveFullConfig(true))) return;
     await api('/api/netease/send_code', { method: 'POST' });
     toast('验证码已发送');
   } catch (e) { toast('发送失败：' + e.message, true); }
@@ -2833,20 +2841,24 @@ async function loginNeteaseCode() {
 
 /* Save */
 async function saveFullConfig(silent = false) {
-  if (!stateCfg) return;
+  if (!stateCfg) return false;
   collectForms();
   try {
     const r = await api('/api/config', { method: 'PUT', body: JSON.stringify(stateCfg) });
     document.getElementById('raw-yaml').value = r.yaml || '';
     markDirty(false);
     if (r.ok && stateCfg.server.admin_token) {
-    localStorage.setItem(AUTH_STORAGE_KEY, stateCfg.server.admin_token);
-  } else if (r.ok && !stateCfg.server.admin_token) {
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-  }
-  if (!silent) toast(`配置已保存并生效（劫持规则 ${r.effective_hijack_count} 条）`);
+      localStorage.setItem(AUTH_STORAGE_KEY, stateCfg.server.admin_token);
+    } else if (r.ok && !stateCfg.server.admin_token) {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+    if (!silent) toast(`配置已保存并生效（劫持规则 ${r.effective_hijack_count} 条）`);
     await reloadAll();
-  } catch (e) { toast('保存失败：' + e.message, true); }
+    return true;
+  } catch (e) {
+    toast('保存失败：' + e.message, true);
+    return false;
+  }
 }
 
 async function saveRawYaml() {
@@ -2862,6 +2874,8 @@ async function saveRawYaml() {
 /* Events */
 const kindLabel = {
   WAKE: ['唤醒', 'info'],
+  FOLLOWUP: ['追问监听', 'info'],
+  END_DIALOG: ['结束对话', ''],
   NATIVE_HIJACK: ['原厂劫持', 'ok'],
   NATIVE_ASR: ['原厂放行', ''],
   LLM_BYPASS: ['反向放行', 'warn'],
@@ -3221,7 +3235,8 @@ function flushActiveLlmForm() {
   obj.model = document.getElementById('llm-model').value.trim();
   obj.base_url = document.getElementById('llm-base-url').value.trim();
   obj.api_key = document.getElementById('llm-api-key').value;
-  obj.temperature = parseFloat(document.getElementById('llm-temp').value) || 0.5;
+  const parsedTemp = parseFloat(document.getElementById('llm-temp').value);
+  obj.temperature = Number.isFinite(parsedTemp) ? parsedTemp : 0.5;
   obj.max_tokens = parseInt(document.getElementById('llm-max-tokens').value, 10) || 512;
   obj.timeout_secs = parseInt(document.getElementById('llm-timeout').value, 10) || 30;
   obj.max_history_turns = parseInt(document.getElementById('llm-history').value, 10) || 8;
@@ -3268,6 +3283,7 @@ function addLlmProfile() {
     system_prompt: ''
   });
   activeLlmSlot = id;
+  llmProfilesDirty = true;
   markDirty();
   loadActiveLlmForm();
   renderSpeakersCfg();
@@ -3318,7 +3334,11 @@ function onActiveProfileIdChange() {
   (stateCfg.speakers || []).forEach(s => {
     if (s.llm_profile === oldId) s.llm_profile = nextId;
   });
+  ((stateCfg.native_hijack && stateCfg.native_hijack.rules) || []).forEach(r => {
+    if (r && typeof r === 'object' && r.llm_profile === oldId) r.llm_profile = nextId;
+  });
   document.getElementById('llm-prof-id').value = nextId;
+  llmProfilesDirty = true;
   markDirty();
   renderLlmProfileBar();
   renderSpeakersCfg();
@@ -3329,17 +3349,25 @@ function deleteActiveLlmProfile() {
   const idx = (stateCfg.llm_profiles || []).findIndex(p => p.id === activeLlmSlot);
   if (idx < 0) return;
   const prof = stateCfg.llm_profiles[idx];
-  if (!confirm(`确认删除 AI 预设「${prof.name || prof.id}」？已绑定此预设的音箱将自动恢复使用全局默认。`)) return;
+  if (!confirm(`确认删除 AI 预设「${prof.name || prof.id}」？已绑定此预设的音箱与劫持词将自动恢复使用默认设置。`)) return;
   stateCfg.llm_profiles.splice(idx, 1);
   delete llmModelCache[prof.id];
   (stateCfg.speakers || []).forEach(s => {
     if (s.llm_profile === prof.id) s.llm_profile = '';
   });
+  (liveSpeakers || []).forEach(s => {
+    if (s.llm_profile === prof.id) s.llm_profile = '';
+  });
+  ((stateCfg.native_hijack && stateCfg.native_hijack.rules) || []).forEach(r => {
+    if (r && typeof r === 'object' && r.llm_profile === prof.id) r.llm_profile = '';
+  });
   activeLlmSlot = 'default';
+  llmProfilesDirty = true;
   markDirty();
   loadActiveLlmForm();
   renderSpeakersCfg();
   renderDashboard();
+  renderHijackTable();
 }
 
 function isPlaceholderApiKey(key) {
@@ -3596,7 +3624,7 @@ async function testLlmConnection() {
         base_url: creds.baseUrl,
         api_key: creds.apiKey,
         model,
-        temperature: parseFloat(document.getElementById('llm-temp').value) || 0.5,
+        temperature: (() => { const v = parseFloat(document.getElementById('llm-temp').value); return Number.isFinite(v) ? v : 0.5; })(),
         max_tokens: parseInt(document.getElementById('llm-max-tokens').value, 10) || 512,
         timeout_secs: parseInt(document.getElementById('llm-timeout').value, 10) || 30,
         thinking: {

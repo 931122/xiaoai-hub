@@ -1,7 +1,8 @@
 #!/bin/sh
 # Single unified boot & control script on Xiaomi LX06 / OH2P (/data/init.sh).
 # All runtime binaries and config live in /data/xiaoai/:
-#   libxiaoai_bridge.so, libir_fix.so, shairport-sync, shairport-sync.conf
+#   libxiaoai_bridge.so, libir_fix.so, shairport-sync, shairport-sync.conf,
+#   usb-audio/{f_uac2.ko,usb,libusbvoip.so,asound.conf,setusbconfig,usb_audio.sh} (LX06 only)
 #
 # Firmware /etc/rc.local calls: sh /data/init.sh >/dev/null 2>&1 &
 # Manual usage:
@@ -9,6 +10,7 @@
 #   /data/init.sh hook {start|stop|restart}
 #   /data/init.sh ir-fix {enable|disable|status}
 #   /data/init.sh airplay {start|stop|restart|rename <name>}
+#   /data/init.sh usb-audio {enable|disable|start|stop|restart|status}
 #   /data/init.sh ota-hook {enable <hub_base_url> [admin_token]|disable|status}
 #   /data/init.sh mode {native|llm|llm_audio}
 #   /data/init.sh nas <ip:port>
@@ -21,6 +23,7 @@ IR_FIX_SO="$DATA_DIR/libir_fix.so"
 IR_FIX_DISABLED="$DATA_DIR/ir_fix.disabled"
 AIRPLAY_BIN="$DATA_DIR/shairport-sync"
 AIRPLAY_CONF="$DATA_DIR/shairport-sync.conf"
+USB_AUDIO_DISABLED="$DATA_DIR/usb_audio.disabled"
 
 RUNTIME_DIR=/tmp/xiaoai-bridge
 AIRPLAY_PID=/tmp/shairport-sync.pid
@@ -298,6 +301,126 @@ cmd_status() {
         echo "shairport-sync stopped name=\"$(airplay_name)\" mdnsd=$(pidof mdnsd >/dev/null 2>&1 && echo running || echo stopped)"
     fi
     echo "ota-hook: $([ -x /data/ota-hook.sh ] && echo enabled || echo disabled)"
+    usb_audio_status
+}
+
+resolve_usb_audio_dir() {
+    if [ -x "$DATA_DIR/usb-audio/usb_audio.sh" ]; then
+        echo "$DATA_DIR/usb-audio"
+        return 0
+    fi
+    return 1
+}
+
+has_native_usb_audio() {
+    [ "$(micocfg_model 2>/dev/null || true)" = "LX06" ] || return 1
+    [ -x /usr/bin/usb ] && [ -x /etc/init.d/usb ] && [ -x /bin/setusbconfig ]
+}
+
+usb_audio_mipns_has_so() {
+    for p in $(pidof mipns-xiaomi 2>/dev/null); do
+        if grep -q 'libusbvoip.so' "/proc/$p/maps" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+usb_audio_native_pid() {
+    ps | grep -E '(^| )/usr/bin/usb( |$)' | grep -v grep | awk '{print $1}' | head -n 1 || true
+}
+
+usb_audio_enabled() {
+    [ "$(micocfg_model 2>/dev/null || true)" = "LX06" ] || return 1
+    [ ! -f "$USB_AUDIO_DISABLED" ] || return 1
+    resolve_usb_audio_dir >/dev/null 2>&1 || has_native_usb_audio
+}
+
+usb_audio_prepare() {
+    usb_audio_enabled || return 0
+    if u_dir=$(resolve_usb_audio_dir); then
+        XIAOAI_USB_DIR="$u_dir" sh "$u_dir/usb_audio.sh" prepare
+    fi
+}
+
+usb_audio_start() {
+    usb_audio_enabled || return 0
+    if u_dir=$(resolve_usb_audio_dir); then
+        XIAOAI_USB_DIR="$u_dir" sh "$u_dir/usb_audio.sh" start
+        return $?
+    fi
+    if has_native_usb_audio; then
+        if ! grep -q '^f_uac2 ' /proc/modules 2>/dev/null; then
+            modprobe f_uac2 >/dev/null 2>&1 || insmod /lib/modules/"$(uname -r)"/f_uac2.ko >/dev/null 2>&1 || true
+        fi
+        if [ "$(cat /sys/kernel/config/usb_gadget/amlogic/UDC 2>/dev/null || true)" != "ff400000.dwc2_a" ]; then
+            /bin/setusbconfig start >/dev/null 2>&1 || true
+        fi
+        /etc/init.d/usb start >/dev/null 2>&1 || true
+        if [ -f /usr/lib/libusbvoip.so ] && ! usb_audio_mipns_has_so; then
+            "$PNS_INIT" restart >/dev/null 2>&1 || true
+        fi
+        echo "usb-audio started (native rootfs: /usr/bin/usb, pid=$(usb_audio_native_pid || echo starting))"
+    fi
+}
+
+usb_audio_stop() {
+    if u_dir=$(resolve_usb_audio_dir 2>/dev/null); then
+        XIAOAI_USB_DIR="$u_dir" sh "$u_dir/usb_audio.sh" stop
+        XIAOAI_USB_DIR="$u_dir" sh "$u_dir/usb_audio.sh" unprepare
+        return 0
+    fi
+    if has_native_usb_audio; then
+        /etc/init.d/usb stop >/dev/null 2>&1 || true
+        /bin/setusbconfig stop >/dev/null 2>&1 || true
+        echo "usb-audio stopped"
+    fi
+}
+
+usb_audio_enable() {
+    [ "$(micocfg_model 2>/dev/null || true)" = "LX06" ] || { echo "usb-audio: only needed on LX06 (OH2P has built-in UAC2)" >&2; return 1; }
+    if ! resolve_usb_audio_dir >/dev/null 2>&1 && ! has_native_usb_audio; then
+        echo "usb-audio: not installed in rootfs (/usr/bin/usb) or $DATA_DIR/usb-audio" >&2
+        return 1
+    fi
+    rm -f "$USB_AUDIO_DISABLED"
+    usb_audio_start
+}
+
+usb_audio_disable() {
+    mkdir -p "$DATA_DIR"
+    : > "$USB_AUDIO_DISABLED"
+    usb_audio_stop
+    "$PNS_INIT" restart >/dev/null 2>&1 || true
+    echo "usb-audio disabled"
+}
+
+usb_audio_status() {
+    if u_dir=$(resolve_usb_audio_dir 2>/dev/null); then
+        XIAOAI_USB_DIR="$u_dir" sh "$u_dir/usb_audio.sh" status
+        return 0
+    fi
+    if has_native_usb_audio; then
+        if [ -f "$USB_AUDIO_DISABLED" ]; then
+            echo "usb-audio: disabled (flag=$USB_AUDIO_DISABLED)"
+        else
+            echo "usb-audio: enabled (native rootfs: /usr/bin/usb + /etc/init.d/usb)"
+        fi
+        echo "  module: $(grep '^f_uac2 ' /proc/modules 2>/dev/null || echo not_loaded)"
+        echo "  gadget: $(cat /sys/kernel/config/usb_gadget/amlogic/UDC 2>/dev/null || echo none)"
+        pid=$(usb_audio_native_pid)
+        echo "  daemon: $([ -n "$pid" ] && echo "running pid=$pid" || echo stopped)"
+        echo "  asound: $(grep -q 'pcm.usb_up' /etc/asound.conf 2>/dev/null && echo usb || echo native)"
+        echo "  card: $(grep -E 'UAC2Gadget' /proc/asound/cards 2>/dev/null | head -n 1 || echo absent)"
+        echo "  ubus: $(ubus list 2>/dev/null | grep -q '^usb_audio$' && echo usb_audio || echo absent)"
+        echo "  mic preload: $(usb_audio_mipns_has_so && echo 'active (LX06 6-mic -> usb)' || echo inactive)"
+        return 0
+    fi
+    if [ "$(micocfg_model 2>/dev/null || true)" = "OH2P" ]; then
+        echo "usb-audio: native (OH2P built-in)"
+    else
+        echo "usb-audio: not installed"
+    fi
 }
 
 ota_hook_enable() {
@@ -324,33 +447,62 @@ case "${1:-boot}" in
     boot)
         (
             sleep 8
+            usb_audio_prepare
             hook_start
             airplay_start
+            # Native rootfs starts UAC2 via kmodloader + S50adbd + S97usb (procd);
+            # only invoke usb_audio_start here for legacy /data/xiaoai/usb-audio overlays.
+            if resolve_usb_audio_dir >/dev/null 2>&1; then
+                usb_audio_start
+            fi
         ) >/tmp/xiaoai-boot.log 2>&1 &
         ;;
     start)
+        usb_audio_prepare
         hook_start
         airplay_start
+        usb_audio_start
         ;;
     stop)
+        usb_audio_stop
         airplay_stop
         hook_stop
         ;;
     restart)
+        if resolve_usb_audio_dir >/dev/null 2>&1; then
+            usb_audio_stop
+            usb_audio_prepare
+        fi
         hook_restart
         airplay_stop
         airplay_start
+        if resolve_usb_audio_dir >/dev/null 2>&1; then
+            usb_audio_start
+        elif has_native_usb_audio && usb_audio_enabled && [ -z "$(usb_audio_native_pid)" ]; then
+            usb_audio_start
+        fi
         ;;
     status)
         cmd_status
         ;;
     hook)
         case "${2:-status}" in
-            start) hook_start ;;
+            start) usb_audio_prepare; hook_start ;;
             stop) hook_stop ;;
-            restart) hook_restart ;;
+            restart) usb_audio_prepare; hook_restart ;;
             status) cmd_status ;;
             *) echo "usage: $0 hook {start|stop|restart|status}" >&2; exit 2 ;;
+        esac
+        ;;
+    usb-audio)
+        case "${2:-status}" in
+            enable) usb_audio_enable ;;
+            disable) usb_audio_disable ;;
+            start) usb_audio_start ;;
+            stop) usb_audio_stop ;;
+            restart) usb_audio_stop; usb_audio_start ;;
+            status) usb_audio_status ;;
+            *) echo "usage: $0 usb-audio {enable|disable|start|stop|restart|status}" >&2; exit 2 ;;
         esac
         ;;
     ir-fix)
@@ -400,7 +552,7 @@ case "${1:-boot}" in
         echo "nas target set to $addr"
         ;;
     *)
-        echo "usage: $0 {start|stop|restart|status|hook ...|airplay ...|mode <native|llm|llm_audio>|nas <ip:port>}" >&2
+        echo "usage: $0 {start|stop|restart|status|hook ...|ir-fix ...|airplay ...|usb-audio ...|ota-hook ...|mode <native|llm|llm_audio>|nas <ip:port>}" >&2
         exit 2
         ;;
 esac

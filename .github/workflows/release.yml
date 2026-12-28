@@ -24,10 +24,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: hub
-      - name: Run Hub tests
+      - name: Install squashfs-tools for firmware patcher tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Run Hub & firmware patcher tests
         working-directory: hub
         run: cargo test --locked
-      - name: Validate Web UI
+      - name: Validate Web UI JS syntax
         working-directory: hub
         run: |
           node -e '
@@ -37,16 +39,6 @@ jobs:
             if (!m) process.exit(1);
             new Function(m[1]);
           '
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: firmware/patcher/package-lock.json
-      - name: Run firmware patcher tests
-        working-directory: firmware/patcher
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
-          npm ci && node --test test/ssh-password.test.mjs
 
   build-hub-linux:
     name: Build Hub Linux (${{ matrix.arch }})
@@ -141,6 +133,9 @@ jobs:
       - name: Cross-compile C hooks
         working-directory: speaker/hook
         run: ZIG_BIN="$(which zig)" bash build.sh
+      - name: Cross-compile LX06 USB Audio libusbvoip.so
+        working-directory: speaker/usb-audio
+        run: ZIG_BIN="$(which zig)" bash build.sh
       - name: Cross-compile standalone shairport-sync (AirPlay 1)
         working-directory: speaker/airplay
         run: ZIG_BIN="$(which zig)" bash build.sh
@@ -152,13 +147,18 @@ jobs:
           ! readelf -d speaker/airplay/shairport-sync | grep -q "/home/"
           ! readelf -V speaker/airplay/shairport-sync | grep -q "ALSA_"
           sh -n speaker/init.sh
+          sh -n speaker/usb-audio/usb_audio.sh
+          sh -n speaker/usb-audio/setusbconfig
       - name: Package speaker bundle
         run: |
           STAGE="xiaoai-speaker-armv7-lx06-oh2p"
-          mkdir -p "dist/$STAGE/hook" "dist/$STAGE/airplay"
+          mkdir -p "dist/$STAGE/hook" "dist/$STAGE/airplay" "dist/$STAGE/usb-audio"
           cp speaker/init.sh speaker/deploy.sh "dist/$STAGE/"
           cp speaker/hook/libxiaoai_bridge.so speaker/hook/libir_fix.so "dist/$STAGE/hook/"
           cp speaker/airplay/shairport-sync speaker/airplay/shairport-sync.conf speaker/airplay/deploy.sh "dist/$STAGE/airplay/"
+          cp speaker/usb-audio/f_uac2.ko speaker/usb-audio/usb speaker/usb-audio/libusbvoip.so \
+             speaker/usb-audio/asound.conf speaker/usb-audio/setusbconfig speaker/usb-audio/usb_audio.sh \
+             "dist/$STAGE/usb-audio/"
           cp README.md THIRD_PARTY.md "dist/$STAGE/"
           tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
       - uses: actions/upload-artifact@v4

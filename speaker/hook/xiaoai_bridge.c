@@ -1087,7 +1087,8 @@ static void finish_llm_turn_locked(int send_stop, int continue_dialog) {
 
 static void *followup_trigger_worker(void *arg) {
     (void)arg;
-    usleep(120 * 1000);
+    /* Let ALSA playback tail and room reverberation decay before reopening mic */
+    usleep(350 * 1000);
     spawn_ubus_call("pnshelper", "event_notify", "{\"src\":1,\"event\":0}");
     return NULL;
 }
