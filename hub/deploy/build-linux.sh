@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compile static Linux NAS binary (amd64 or arm64) on macOS using local Zig as musl CC/linker.
-# Usage: ./deploy/build-linux.sh [amd64|arm64]
+# Cross-compile static Linux binary (amd64, arm64 full, or speaker arm64 lite) on macOS using local Zig.
+# Usage: ./deploy/build-linux.sh [amd64|arm64|speaker]
 set -euo pipefail
 
 ARCH="${1:-amd64}"
@@ -12,6 +12,7 @@ if [ ! -x "$ZIG" ]; then
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
+CARGO_EXTRA_ARGS=()
 case "$ARCH" in
   amd64|x86_64)
     RUST_TARGET="x86_64-unknown-linux-musl"
@@ -27,8 +28,17 @@ case "$ARCH" in
     CC_ENV="CC_aarch64_unknown_linux_musl"
     AR_ENV="AR_aarch64_unknown_linux_musl"
     ;;
+  speaker|speaker-arm64)
+    RUST_TARGET="aarch64-unknown-linux-musl"
+    ZIG_TARGET="aarch64-linux-musl"
+    ENV_TARGET="AARCH64_UNKNOWN_LINUX_MUSL"
+    CC_ENV="CC_aarch64_unknown_linux_musl"
+    AR_ENV="AR_aarch64_unknown_linux_musl"
+    # Compile out OTA repack / fw CLI / clap / local-music / walkdir for speakers
+    CARGO_EXTRA_ARGS=(--no-default-features)
+    ;;
   *)
-    echo "Usage: $0 [amd64|arm64]" >&2
+    echo "Usage: $0 [amd64|arm64|speaker]" >&2
     exit 2
     ;;
 esac
@@ -72,7 +82,7 @@ export "${CC_ENV}=$WRAP_DIR/zig-cc"
 export "${AR_ENV}=$WRAP_DIR/zig-ar"
 
 cd "$HUB_DIR"
-cargo build --release --locked --target "$RUST_TARGET"
+cargo build --release --locked --target "$RUST_TARGET" "${CARGO_EXTRA_ARGS[@]}"
 OUT="$HUB_DIR/target/$RUST_TARGET/release/xiaoai-hub"
 ls -lh "$OUT"
 file "$OUT"

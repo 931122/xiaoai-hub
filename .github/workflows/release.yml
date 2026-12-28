@@ -26,9 +26,11 @@ jobs:
           workspaces: hub
       - name: Install squashfs-tools for firmware patcher tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
-      - name: Run Hub & firmware patcher tests
+      - name: Run Hub & firmware patcher tests (full + speaker-lite)
         working-directory: hub
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --locked --no-default-features
       - name: Validate Web UI JS syntax
         working-directory: hub
         run: |
@@ -50,8 +52,16 @@ jobs:
         include:
           - arch: amd64
             target: x86_64-unknown-linux-musl
+            mode: amd64
+            pkg: xiaoai-hub-linux-amd64
           - arch: arm64
             target: aarch64-unknown-linux-musl
+            mode: arm64
+            pkg: xiaoai-hub-linux-arm64
+          - arch: speaker-arm64
+            target: aarch64-unknown-linux-musl
+            mode: speaker
+            pkg: xiaoai-hub-speaker-arm64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -65,10 +75,10 @@ jobs:
           workspaces: hub
           key: linux-${{ matrix.arch }}
       - name: Cross-compile static musl binary
-        run: ZIG_BIN="$(which zig)" bash hub/deploy/build-linux.sh ${{ matrix.arch }}
+        run: ZIG_BIN="$(which zig)" bash hub/deploy/build-linux.sh ${{ matrix.mode }}
       - name: Package tarball
         run: |
-          STAGE="xiaoai-hub-linux-${{ matrix.arch }}"
+          STAGE="${{ matrix.pkg }}"
           mkdir -p "dist/$STAGE"
           cp "hub/target/${{ matrix.target }}/release/xiaoai-hub" "dist/$STAGE/"
           cp hub/config.example.yaml "dist/$STAGE/"
@@ -78,7 +88,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: hub-linux-${{ matrix.arch }}
-          path: dist/xiaoai-hub-linux-${{ matrix.arch }}.tar.gz
+          path: dist/${{ matrix.pkg }}.tar.gz
 
   build-hub-macos:
     name: Build Hub macOS (arm64 & amd64)

@@ -519,7 +519,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>系统与规则</span>
       </button>
-      <button class="nav-item" data-tab="ota">
+      <button id="nav-ota" class="nav-item" data-tab="ota">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>固件与 OTA</span>
       </button>
@@ -555,7 +555,7 @@
             <div class="metric-label">原厂劫持规则</div>
             <div class="metric-val" id="m-hijack">-</div>
           </div>
-          <div class="metric">
+          <div class="metric" id="metric-local-tracks">
             <div class="metric-label">本地曲库</div>
             <div class="metric-val" id="m-tracks">-</div>
           </div>
@@ -962,9 +962,9 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">音乐曲库与播放策略</h2>
-              <p class="card-desc">支持本地目录 Range 流、Navidrome 与网易云音乐 API</p>
+              <p class="card-desc" id="mus-card-desc">支持本地目录 Range 流、Navidrome 与网易云音乐 API</p>
             </div>
-            <button class="btn sm" onclick="rescanMusic()">重新扫描本地曲库</button>
+            <button class="btn sm" id="btn-rescan-music" onclick="rescanMusic()">重新扫描本地曲库</button>
           </div>
           <div class="card-body">
             <div class="grid-3" style="margin-bottom:14px;">
@@ -985,8 +985,8 @@
               </div>
             </div>
 
-            <div class="grid-3">
-              <div class="sub-panel">
+            <div class="grid-3" id="mus-sources-grid">
+              <div class="sub-panel" id="panel-local-music">
                 <div class="row-between" style="margin-bottom:8px;">
                   <h4 style="margin:0;">本地目录</h4>
                   <label class="check"><input type="checkbox" id="mus-local-enabled" onchange="markDirty()" /> 启用</label>
@@ -1416,6 +1416,10 @@ function switchTab(tab) {
     }
   }
   if (tab === 'ota') {
+    if (!hostCaps.ota) {
+      switchTab('devices');
+      return;
+    }
     loadOtaStatus();
   }
 }
@@ -1496,6 +1500,38 @@ async function api(path, opts = {}) {
   return data;
 }
 
+let hostCaps = { ota: true, local_music: true, host_mode: 'server', build_profile: 'full', speaker_model: null };
+
+function applyCapabilities(caps) {
+  hostCaps = {
+    ota: caps?.ota !== false,
+    local_music: caps?.local_music !== false,
+    host_mode: caps?.host_mode || 'server',
+    build_profile: caps?.build_profile || 'full',
+    speaker_model: caps?.speaker_model || null,
+  };
+  const navOta = document.getElementById('nav-ota');
+  const tabOta = document.getElementById('tab-ota');
+  if (navOta) navOta.style.display = hostCaps.ota ? '' : 'none';
+  if (!hostCaps.ota && tabOta && tabOta.classList.contains('active')) {
+    switchTab('devices');
+  }
+  const metricLocal = document.getElementById('metric-local-tracks');
+  const btnRescan = document.getElementById('btn-rescan-music');
+  const panelLocal = document.getElementById('panel-local-music');
+  const musGrid = document.getElementById('mus-sources-grid');
+  const musDesc = document.getElementById('mus-card-desc');
+  if (metricLocal) metricLocal.style.display = hostCaps.local_music ? '' : 'none';
+  if (btnRescan) btnRescan.style.display = hostCaps.local_music ? '' : 'none';
+  if (panelLocal) panelLocal.style.display = hostCaps.local_music ? '' : 'none';
+  if (musGrid) musGrid.className = hostCaps.local_music ? 'grid-3' : 'grid-2';
+  if (musDesc) {
+    musDesc.textContent = hostCaps.local_music
+      ? '支持本地目录 Range 流、Navidrome 与网易云音乐 API'
+      : '支持 Navidrome 与网易云音乐 API（音箱精简模式已自动隐藏本地目录）';
+  }
+}
+
 async function reloadAll() {
   try {
     const [cfgRes, spRes] = await Promise.all([api('/api/config'), api('/api/speakers')]);
@@ -1503,11 +1539,15 @@ async function reloadAll() {
     liveSpeakers = spRes.speakers || [];
     discoveredSpeakers = spRes.discovered || [];
     mcpTools = cfgRes.mcp_tools || [];
+    applyCapabilities(cfgRes.capabilities);
 
     document.getElementById('raw-yaml').value = cfgRes.yaml || '';
     document.getElementById('sb-path').textContent = cfgRes.config_path || '';
     document.getElementById('sb-dot').className = 'dot ok';
-    document.getElementById('sb-status').textContent = '服务正常';
+    const modeSuffix = hostCaps.host_mode === 'speaker'
+      ? ` · 音箱${hostCaps.speaker_model ? ' ' + hostCaps.speaker_model : ''}`
+      : (hostCaps.build_profile === 'speaker-lite' ? ' · 精简版' : '');
+    document.getElementById('sb-status').textContent = '服务正常' + modeSuffix;
 
     const onlineCount = liveSpeakers.filter(s => s.online).length;
     document.getElementById('m-speakers').textContent = `${onlineCount} / ${liveSpeakers.length}`;
@@ -1526,7 +1566,7 @@ async function reloadAll() {
     updateHijackMetric();
     markDirty(false);
     llmProfilesDirty = false;
-    if (document.getElementById('tab-ota').classList.contains('active')) {
+    if (hostCaps.ota && document.getElementById('tab-ota').classList.contains('active')) {
       loadOtaStatus();
     }
   } catch (e) {
@@ -2943,6 +2983,7 @@ async function toggleSpeakerOtaHook(id, enabled) {
 }
 
 async function loadOtaStatus() {
+  if (!hostCaps.ota) return;
   try {
     const [r, spRes] = await Promise.all([api('/api/ota/status'), api('/api/speakers')]);
     liveSpeakers = spRes.speakers || [];

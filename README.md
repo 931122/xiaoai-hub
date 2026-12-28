@@ -17,7 +17,7 @@
 - **多源能力集成与多套 AI 预设**：支持 OpenAI / Anthropic 协议大模型（自动获取模型列表、自动兼容推理思考参数），支持配置**多套命名 AI 预设（`llm_profiles`）**并为不同音箱分别绑定不同的 API、模型与系统提示词；集成 Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
 - **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），默认通过内置 `tinysvcmdns` 广播（不因原厂重启 `mdnsd` 掉线，兼容 LX06 与 OH2P），走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
 - **LX06 USB Audio Class 2.0 双向声卡（保留原生 6 麦降噪）**：通过 `f_uac2.ko` + OH2P `usb` 守护进程 + `libusbvoip.so` 让 LX06 像 OH2P 一样通过 USB 变身电脑外置音响与 6 麦降噪 USB 麦克风；同时集成进 `speaker/deploy.sh`、GitHub Release 产物与 `firmware/patcher/patches/LX06/` 固件补丁（OH2P 原生自带 UAC2，自动跳过），详见 [docs/lx06-usb-audio.md](docs/lx06-usb-audio.md)。
-- **支持音箱端自托管（免 NAS / 电脑）**：`xiaoai-hub` 静态 `aarch64` musl 二进制仅 5.3 MB（UBIFS 压缩实占约 3.6 MB，常驻约 3 MB 内存），可直接部署到 OH2P 或 LX06 音箱本机运行，支持 `127.0.0.1` 本机自发现与跨设备局域网纳管，浏览器访问 `http://<音箱IP>:8080` 即可管理。
+- **支持音箱端自托管（编译期精简 + 免 NAS / 电脑）**：通过 Cargo Feature 编译期裁剪掉 OTA 重打包与本地磁盘曲库扫描后（全平台时区均直接读取系统 `/usr/share/zoneinfo/`，零内嵌时区表膨胀），音箱精简版 `xiaoai-hub-speaker-arm64` 静态二进制仅 **3.8 MB**（UBIFS 压缩实占 **3.0 MB**，常驻仅 **~2–3 MB 内存**），可直接部署到 OH2P 或 LX06 音箱本机运行，支持 `127.0.0.1` 本机自发现与跨设备局域网纳管，Web 控制台自动隐藏「固件与 OTA」及「本地目录曲库」；NAS / Mac / Docker 完整版则自动启用全部功能。
 - **内置固件解包、补丁打包与 OTA 保留 Root 服务**：集成进 `xiaoai-hub` 服务端与 Web 控制台（零 Node.js / Python 3 依赖），支持查询小米官方最新固件、在线/本地上传 `.bin` 自动打补丁重打包，并支持音箱 `/data/ota-hook.sh` 在原厂 OTA 升级时自动经由 Hub 重打包并校验 SHA256 后刷入非活动分区，升级不丢 SSH 和 `/data`。
 
 ---
@@ -131,7 +131,7 @@ flowchart LR
 
 ### 2. 启动 `xiaoai-hub` 服务端
 
-可以直接从 [GitHub Releases](https://github.com/931122/xiaoai-hub/releases) 下载预编译产物（支持 `linux-amd64` / `linux-arm64` 静态二进制、`macos-arm64` / `macos-amd64`，以及音箱端 `xiaoai-speaker-armv7-lx06-oh2p.tar.gz`），或本地源码构建：
+可以直接从 [GitHub Releases](https://github.com/931122/xiaoai-hub/releases) 下载预编译产物（支持完整版 `linux-amd64` / `linux-arm64` / `macos-arm64` / `macos-amd64`、音箱精简版 `xiaoai-hub-speaker-arm64.tar.gz`，以及音箱端 `xiaoai-speaker-armv7-lx06-oh2p.tar.gz`），或本地源码构建：
 
 ```bash
 cd hub
@@ -146,7 +146,7 @@ cargo build --release
 启动后访问浏览器 `http://127.0.0.1:8080` 即可在 Web 控制台完成所有可视化配置与设备调试（也可点击「固件与 OTA」管理固件打包）。
 
 后台常驻部署方式：
-- **音箱端本机自托管（免 NAS / 电脑）**：`./speaker/deploy-hub.sh <音箱IP>`（自动交叉编译 `aarch64-unknown-linux-musl` 并推送至 `/data/xiaoai/xiaoai-hub`，默认写 `/tmp/xiaoai-hub.log` 保护 NAND 闪存，实测常驻仅约 3 MB 内存、UBIFS 占约 3.6 MB；推荐优先部署在 `/data` 剩余 117 MB 的 OH2P，LX06 亦可运行；部署后访问 `http://<音箱IP>:8080` 即可纳管本机 `127.0.0.1` 及局域网内其他小爱音箱）
+- **音箱端本机自托管（免 NAS / 电脑）**：`./speaker/deploy-hub.sh <音箱IP>`（自动以 `--no-default-features` 交叉编译 3.8 MB 音箱精简版 `aarch64-unknown-linux-musl` 并推送至 `/data/xiaoai/xiaoai-hub`，默认写 `/tmp/xiaoai-hub.log` 保护 NAND 闪存，UBIFS 实占 3.0 MB、常驻 ~2–3 MB 内存；Web UI 自动隐藏 OTA 与本地目录扫描，仅保留音箱端全部实用功能；推荐优先部署在 `/data` 剩余 117 MB 的 OH2P，LX06 亦可运行）
 - **macOS LaunchAgent**：`./hub/deploy/install-macos-service.sh install`
 - **Linux NAS 静态二进制**：`./hub/deploy/build-linux.sh amd64`（或 `arm64`），配合 `hub/deploy/xiaoai-hub.service`
 - **Docker Compose**（内置无 Node/Python 的轻量 OTA 重打包环境）：`cd hub/deploy && docker compose up -d --build`

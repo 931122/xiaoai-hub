@@ -2,8 +2,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+#[cfg(any(feature = "ota", feature = "local-music"))]
+use axum::body::Body;
+#[cfg(feature = "ota")]
+use axum::body::Bytes;
+#[cfg(feature = "ota")]
+use axum::extract::DefaultBodyLimit;
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -11,19 +16,23 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+#[cfg(any(feature = "ota", feature = "local-music"))]
 use tokio::fs::File;
+#[cfg(feature = "local-music")]
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+#[cfg(any(feature = "ota", feature = "local-music"))]
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::config::{
-    detect_outbound_ipv4, normalize_mode, now_millis, write_atomic_string, AppConfig,
-    BypassRuleEntry, BypassRuleRepr, HijackRuleEntry, HijackRuleRepr, LlmProtocol, SharedConfig,
-    SpeakerConfig, ThinkingConfig,
+    detect_host_capabilities, detect_outbound_ipv4, normalize_mode, now_millis,
+    write_atomic_string, AppConfig, BypassRuleEntry, BypassRuleRepr, HijackRuleEntry,
+    HijackRuleRepr, LlmProtocol, SharedConfig, SpeakerConfig, ThinkingConfig,
 };
 use crate::discovery::{is_unknown_mac, parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
 use crate::llm::{sort_models_for_asr, LlmEngine};
+#[cfg(feature = "ota")]
 use crate::ota::{render_speaker_ota_hook_script, OtaManager};
 use crate::protocol::SpeakerClient;
 use crate::router::strip_hijack_prefix;
@@ -45,6 +54,7 @@ pub struct HttpState {
     pub ha: Arc<HaClient>,
     pub llm: Arc<LlmEngine>,
     pub events: Arc<EventLog>,
+    #[cfg(feature = "ota")]
     pub ota: Arc<OtaManager>,
     pub discovery: Arc<DiscoveryManager>,
 }
@@ -93,7 +103,10 @@ pub fn build_router(state: HttpState) -> Router {
             "/api/speakers/{id}/music",
             get(api_music_status).post(api_music_control),
         )
-        .route("/api/speakers/{id}/volume", post(api_volume))
+        .route("/api/speakers/{id}/volume", post(api_volume));
+
+    #[cfg(feature = "ota")]
+    let api_routes = api_routes
         .route("/api/speakers/{id}/ota_hook", post(api_set_speaker_ota_hook))
         .route("/api/ota/status", get(api_ota_status))
         .route("/api/ota/check", get(api_ota_check))
@@ -108,18 +121,21 @@ pub fn build_router(state: HttpState) -> Router {
         )
         .route("/api/ota/hook-script", get(api_ota_hook_script))
         .route("/api/ota/builds/{id}/{file}", get(api_ota_download))
-        .route("/api/ota/builds/{id}/delete", post(api_ota_delete))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_admin_auth,
-        ));
+        .route("/api/ota/builds/{id}/delete", post(api_ota_delete));
 
-    Router::new()
+    let api_routes = api_routes.layer(middleware::from_fn_with_state(
+        state.clone(),
+        require_admin_auth,
+    ));
+
+    let root = Router::new()
         .route("/", get(serve_ui))
-        .route("/health", get(health))
-        .route("/media/{track_id}", get(serve_media))
-        .merge(api_routes)
-        .with_state(state)
+        .route("/health", get(health));
+
+    #[cfg(feature = "local-music")]
+    let root = root.route("/media/{track_id}", get(serve_media));
+
+    root.merge(api_routes).with_state(state)
 }
 
 async fn require_admin_auth(
@@ -443,7 +459,11 @@ async fn serve_ui() -> Html<&'static str> {
 }
 
 async fn health() -> impl IntoResponse {
-    Json(json!({ "ok": true, "service": "xiaoai-hub" }))
+    Json(json!({
+        "ok": true,
+        "service": "xiaoai-hub",
+        "capabilities": detect_host_capabilities(),
+    }))
 }
 
 async fn api_get_config(State(state): State<HttpState>) -> impl IntoResponse {
@@ -465,6 +485,7 @@ async fn api_get_config(State(state): State<HttpState>) -> impl IntoResponse {
         "config_path": state.config_path.display().to_string(),
         "local_tracks": local_tracks,
         "mcp_tools": mcp_tools,
+        "capabilities": detect_host_capabilities(),
     }))
 }
 
@@ -655,6 +676,12 @@ async fn api_mcp_refresh(State(state): State<HttpState>) -> impl IntoResponse {
 }
 
 async fn api_music_rescan(State(state): State<HttpState>) -> impl IntoResponse {
+    if !detect_host_capabilities().local_music {
+        return Json(json!({
+            "ok": false,
+            "error": "当前为音箱精简版或音箱本机运行模式，未启用本地目录曲库"
+        }));
+    }
     let cfg = state.config.read().await.clone();
     state.music.refresh_local_index(&cfg).await;
     let count = state.music.local_track_count().await;
@@ -1605,6 +1632,7 @@ fn parse_status_fields(status: &str) -> ParsedStatus {
     out
 }
 
+#[cfg(feature = "ota")]
 async fn api_set_speaker_ota_hook(
     State(state): State<HttpState>,
     AxumPath(id): AxumPath<String>,
@@ -2067,6 +2095,7 @@ async fn api_volume(
 }
 
 /// Streams local NAS audio files with full HTTP `Range` support for `mediaplayer.player_play_url`.
+#[cfg(feature = "local-music")]
 async fn serve_media(
     State(state): State<HttpState>,
     AxumPath(track_id): AxumPath<String>,
@@ -2115,6 +2144,7 @@ async fn serve_media(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+#[cfg(feature = "local-music")]
 fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
     if total == 0 {
         return None;
@@ -2140,6 +2170,7 @@ fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
     }
 }
 
+#[cfg(feature = "local-music")]
 fn guess_audio_mime(path: &std::path::Path) -> &'static str {
     match path
         .extension()
@@ -2156,6 +2187,7 @@ fn guess_audio_mime(path: &std::path::Path) -> &'static str {
     }
 }
 
+#[cfg(feature = "ota")]
 #[derive(Deserialize)]
 struct OtaCheckQuery {
     #[serde(default = "default_ota_model")]
@@ -2164,14 +2196,17 @@ struct OtaCheckQuery {
     version: String,
 }
 
+#[cfg(feature = "ota")]
 fn default_ota_model() -> String {
     "LX06".to_string()
 }
 
+#[cfg(feature = "ota")]
 fn default_ota_ver() -> String {
     "1.0.0".to_string()
 }
 
+#[cfg(feature = "ota")]
 #[derive(Deserialize)]
 struct OtaBuildReq {
     #[serde(default)]
@@ -2188,6 +2223,7 @@ struct OtaBuildReq {
     ssh_password: String,
 }
 
+#[cfg(feature = "ota")]
 #[derive(Deserialize)]
 struct OtaUploadQuery {
     #[serde(default)]
@@ -2427,6 +2463,7 @@ async fn api_ha_test(
     }
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_status(State(state): State<HttpState>) -> Json<serde_json::Value> {
     let cfg = state.config.read().await.clone();
     let st = state.ota.status(&cfg.ota).await;
@@ -2439,6 +2476,7 @@ async fn api_ota_status(State(state): State<HttpState>) -> Json<serde_json::Valu
     }))
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_check(
     State(state): State<HttpState>,
     Query(q): Query<OtaCheckQuery>,
@@ -2449,6 +2487,7 @@ async fn api_ota_check(
     }
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_build(
     State(state): State<HttpState>,
     Json(req): Json<OtaBuildReq>,
@@ -2533,6 +2572,7 @@ async fn api_ota_build(
     }
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_upload(
     State(state): State<HttpState>,
     Query(q): Query<OtaUploadQuery>,
@@ -2572,6 +2612,7 @@ async fn api_ota_upload(
     }
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_repack(
     State(state): State<HttpState>,
     Query(q): Query<OtaUploadQuery>,
@@ -2624,6 +2665,7 @@ async fn api_ota_repack(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_hook_script(State(state): State<HttpState>) -> Response {
     let cfg = state.config.read().await.clone();
     let peer_hint = cfg.speakers.first().map(|s| s.ip.as_str());
@@ -2636,6 +2678,7 @@ async fn api_ota_hook_script(State(state): State<HttpState>) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_download(
     State(state): State<HttpState>,
     AxumPath((build_id, filename)): AxumPath<(String, String)>,
@@ -2668,6 +2711,7 @@ async fn api_ota_download(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+#[cfg(feature = "ota")]
 async fn api_ota_delete(
     State(state): State<HttpState>,
     AxumPath(build_id): AxumPath<String>,

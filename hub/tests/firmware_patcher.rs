@@ -1,3 +1,4 @@
+#![cfg(feature = "ota")]
 //! End-to-end integration tests for `firmware/patcher/src/{patch.sh,squashfs.sh}` powered
 //! purely by the built-in `xiaoai-hub fw` Rust commands (zero Node.js / Python 3 / OpenSSL CLI).
 

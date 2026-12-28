@@ -47,8 +47,8 @@ fi
 export SSH_PASS="${SSH_PASS:-open-xiaoai}"
 
 if [ "$SKIP_BUILD" != "1" ] || [ ! -x "$HUB_BIN" ]; then
-    echo "=== Cross-compiling static aarch64-unknown-linux-musl xiaoai-hub ==="
-    bash "$REPO_ROOT/hub/deploy/build-linux.sh" arm64
+    echo "=== Cross-compiling speaker-lite aarch64-unknown-linux-musl xiaoai-hub (--no-default-features) ==="
+    bash "$REPO_ROOT/hub/deploy/build-linux.sh" speaker
 fi
 
 TMP_CFG="$(mktemp)"

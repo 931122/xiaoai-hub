@@ -2,10 +2,12 @@ mod asr;
 mod config;
 mod discovery;
 mod events;
+#[cfg(feature = "ota")]
 mod firmware;
 mod http_server;
 mod llm;
 mod logging;
+#[cfg(feature = "ota")]
 mod ota;
 mod protocol;
 mod router;
@@ -17,13 +19,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+#[cfg(feature = "ota")]
 use clap::{Parser, Subcommand};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use crate::asr::AudioPipeline;
-use crate::config::{spawn_config_watcher, AppConfig};
+use crate::config::{detect_host_capabilities, spawn_config_watcher, AppConfig};
 use crate::discovery::{parse_device_kv, DiscoveryManager, SPEAKER_CTRL_PORT};
 use crate::events::EventLog;
 use crate::http_server::{
@@ -32,6 +35,7 @@ use crate::http_server::{
 };
 use crate::llm::LlmEngine;
 use crate::logging::init_logging;
+#[cfg(feature = "ota")]
 use crate::ota::OtaManager;
 use crate::protocol::{parse_bridge_packet, BridgeEventTag, SpeakerClient};
 use crate::router::VoiceRouter;
@@ -42,6 +46,7 @@ use crate::tools::weather::WeatherService;
 use crate::tools::web_search::WebSearchService;
 use crate::tools::ToolContext;
 
+#[cfg(feature = "ota")]
 #[derive(Debug, Parser)]
 #[command(name = "xiaoai-hub", about = "Lightweight Rust voice/IR/HA/NAS hub for XiaoAI C bridge")]
 struct Cli {
@@ -51,21 +56,67 @@ struct Cli {
     command: Option<Commands>,
 }
 
+#[cfg(feature = "ota")]
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Built-in Xiaomi firmware extract / SSH password / OTA download / repack tools
     Fw(firmware::FwArgs),
 }
 
+#[cfg(not(feature = "ota"))]
+fn parse_lite_config_arg() -> PathBuf {
+    let mut args = std::env::args().skip(1);
+    let mut config = PathBuf::from("config.yaml");
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-c" | "--config" => {
+                if let Some(p) = args.next() {
+                    config = PathBuf::from(p);
+                }
+            }
+            "-h" | "--help" => {
+                println!(
+                    "xiaoai-hub (speaker-lite build)\n\nUsage: xiaoai-hub [-c|--config <CONFIG>]"
+                );
+                std::process::exit(0);
+            }
+            other => {
+                if let Some(p) = other.strip_prefix("--config=") {
+                    config = PathBuf::from(p);
+                }
+            }
+        }
+    }
+    config
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    if let Some(Commands::Fw(fw_args)) = cli.command {
-        return firmware::run_cli(fw_args).await;
+    #[cfg(feature = "ota")]
+    let raw_config = {
+        let cli = Cli::parse();
+        if let Some(Commands::Fw(fw_args)) = cli.command {
+            return firmware::run_cli(fw_args).await;
+        }
+        cli.config
+    };
+    #[cfg(not(feature = "ota"))]
+    let raw_config = parse_lite_config_arg();
+
+    let config_path = std::fs::canonicalize(&raw_config).unwrap_or(raw_config);
+    let mut initial_cfg = AppConfig::load(&config_path)?;
+    let caps = detect_host_capabilities();
+    if caps.host_mode == "speaker" && initial_cfg.logging.path.trim().is_empty() {
+        initial_cfg.logging.path = "/tmp/xiaoai-hub.log".to_string();
     }
-    let config_path = std::fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone());
-    let initial_cfg = AppConfig::load(&config_path)?;
     init_logging(&initial_cfg.logging);
+    info!(
+        host_mode = %caps.host_mode,
+        build_profile = %caps.build_profile,
+        ota = caps.ota,
+        local_music = caps.local_music,
+        "starting xiaoai-hub"
+    );
     let shared_cfg = Arc::new(RwLock::new(initial_cfg.clone()));
     let suppress_reload_until_ms = Arc::new(AtomicU64::new(0));
 
@@ -85,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
     mcp.sync_from_config(&initial_cfg).await;
 
     let events = Arc::new(EventLog::new());
+    #[cfg(feature = "ota")]
     let ota = Arc::new(OtaManager::new(http_client.clone(), &config_path));
     let discovery = Arc::new(DiscoveryManager::new());
     let asr = Arc::new(AudioPipeline::new(http_client.clone()));
@@ -171,6 +223,7 @@ async fn main() -> anyhow::Result<()> {
         ha,
         llm,
         events: events.clone(),
+        #[cfg(feature = "ota")]
         ota,
         discovery: discovery.clone(),
     };

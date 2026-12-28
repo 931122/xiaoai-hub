@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "local-music")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,9 +13,13 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{info, warn};
+#[cfg(feature = "local-music")]
 use walkdir::WalkDir;
 
-use crate::config::{AppConfig, NavidromeConfig, NeteaseConfig, SharedConfig, SpeakerConfig};
+use crate::config::{
+    detect_host_capabilities, AppConfig, NavidromeConfig, NeteaseConfig, SharedConfig,
+    SpeakerConfig,
+};
 use crate::protocol::SpeakerClient;
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +33,7 @@ pub struct Track {
 
 #[derive(Debug, Clone)]
 pub enum TrackSource {
+    #[allow(dead_code)]
     Local(PathBuf),
     Navidrome { song_id: String },
     Netease { song_id: String },
@@ -77,28 +84,38 @@ impl MusicManager {
         if !cfg.music.netease.cookie.trim().is_empty() {
             *self.netease_cookie.lock().await = Some(cfg.music.netease.cookie.trim().to_string());
         }
-        if !cfg.music.local.enabled {
+        #[cfg(feature = "local-music")]
+        {
+            if !detect_host_capabilities().local_music || !cfg.music.local.enabled {
+                self.local_index.write().await.clear();
+                self.local_by_id.write().await.clear();
+                return;
+            }
+            let dirs = cfg.music.local.directories.clone();
+            let scanned = tokio::task::spawn_blocking(move || scan_local_dirs(&dirs))
+                .await
+                .unwrap_or_default();
+
+            let count = scanned.len();
+            let mut by_id = HashMap::with_capacity(count);
+            for t in &scanned {
+                if let TrackSource::Local(p) = &t.source {
+                    by_id.insert(t.id.clone(), p.clone());
+                }
+            }
+            *self.local_index.write().await = scanned;
+            *self.local_by_id.write().await = by_id;
+            info!(tracks = count, "indexed local NAS music files");
+        }
+        #[cfg(not(feature = "local-music"))]
+        {
+            let _ = detect_host_capabilities();
             self.local_index.write().await.clear();
             self.local_by_id.write().await.clear();
-            return;
         }
-        let dirs = cfg.music.local.directories.clone();
-        let scanned = tokio::task::spawn_blocking(move || scan_local_dirs(&dirs))
-            .await
-            .unwrap_or_default();
-
-        let count = scanned.len();
-        let mut by_id = HashMap::with_capacity(count);
-        for t in &scanned {
-            if let TrackSource::Local(p) = &t.source {
-                by_id.insert(t.id.clone(), p.clone());
-            }
-        }
-        *self.local_index.write().await = scanned;
-        *self.local_by_id.write().await = by_id;
-        info!(tracks = count, "indexed local NAS music files");
     }
 
+    #[cfg(feature = "local-music")]
     pub async fn resolve_local_track_path(&self, id: &str) -> Option<PathBuf> {
         self.local_by_id.read().await.get(id).cloned()
     }
@@ -1124,6 +1141,7 @@ fn build_subsonic_url(
     Ok(url.to_string())
 }
 
+#[cfg(feature = "local-music")]
 fn scan_local_dirs(dirs: &[String]) -> Vec<Track> {
     let mut tracks = Vec::new();
     for dir in dirs {
@@ -1162,6 +1180,7 @@ fn scan_local_dirs(dirs: &[String]) -> Vec<Track> {
     tracks
 }
 
+#[cfg(feature = "local-music")]
 fn is_audio_file(path: &Path) -> bool {
     matches!(
         path.extension()

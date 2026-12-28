@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -1388,6 +1388,60 @@ pub fn detect_outbound_ipv4(peer_ip: Option<&str>) -> Option< std::net::Ipv4Addr
         }
     }
     None
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostCapabilities {
+    pub host_mode: String,
+    pub speaker_model: Option<String>,
+    pub build_profile: String,
+    pub ota: bool,
+    pub local_music: bool,
+}
+
+pub fn detect_host_capabilities() -> HostCapabilities {
+    static CACHED: OnceLock<HostCapabilities> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let is_speaker = Path::new("/usr/bin/micocfg_model").exists()
+                || Path::new("/usr/bin/mico_aivs_lab").exists();
+            let speaker_model = if is_speaker {
+                std::process::Command::new("/usr/bin/micocfg_model")
+                    .output()
+                    .ok()
+                    .and_then(|o| {
+                        if o.status.success() {
+                            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            if s.is_empty() {
+                                None
+                            } else {
+                                Some(s)
+                            }
+                        } else {
+                            None
+                        }
+                    })
+            } else {
+                None
+            };
+            let build_profile = if cfg!(feature = "ota") && cfg!(feature = "local-music") {
+                "full"
+            } else {
+                "speaker-lite"
+            };
+            HostCapabilities {
+                host_mode: if is_speaker {
+                    "speaker".to_string()
+                } else {
+                    "server".to_string()
+                },
+                speaker_model,
+                build_profile: build_profile.to_string(),
+                ota: cfg!(feature = "ota") && !is_speaker,
+                local_music: cfg!(feature = "local-music") && !is_speaker,
+            }
+        })
+        .clone()
 }
 
 pub fn detect_local_ipv4s() -> Vec<std::net::Ipv4Addr> {
