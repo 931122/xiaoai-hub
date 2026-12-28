@@ -100,7 +100,24 @@ impl OtaManager {
     }
 
     pub fn resolve_patcher_dir(&self, cfg: &OtaConfig) -> PathBuf {
-        resolve_rel(&self.config_dir, &cfg.patcher_dir, "../firmware/patcher")
+        let primary = resolve_rel(&self.config_dir, &cfg.patcher_dir, "../firmware/patcher");
+        if primary.join("src/repack-ota.sh").is_file() {
+            return primary;
+        }
+        // Fallback for standalone Release tarballs where firmware/patcher sits beside xiaoai-hub or config.yaml
+        let local_cand = self.config_dir.join("firmware/patcher");
+        if local_cand.join("src/repack-ota.sh").is_file() {
+            return std::fs::canonicalize(&local_cand).unwrap_or(local_cand);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                let exe_cand = exe_dir.join("firmware/patcher");
+                if exe_cand.join("src/repack-ota.sh").is_file() {
+                    return std::fs::canonicalize(&exe_cand).unwrap_or(exe_cand);
+                }
+            }
+        }
+        primary
     }
 
     pub fn resolve_work_dir(&self, cfg: &OtaConfig) -> PathBuf {

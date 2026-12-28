@@ -7,7 +7,6 @@
 # Secrets & local instance configuration (NEVER commit)
 hub/config.yaml
 firmware/patcher/.env
-firmware/patcher/.mi.json
 
 # Local toolchains & unpacked vendor firmware caches
 .toolchain/
@@ -25,8 +24,7 @@ speaker/airplay/build/
 speaker/airplay/sysroot/
 speaker/airplay/shairport-sync
 
-# Firmware patcher dependencies, temp & downloaded/built images
-firmware/patcher/node_modules/
+# Firmware patcher temp & downloaded/built images
 firmware/patcher/temp/
 firmware/patcher/assets/*
 !firmware/patcher/assets/.gitkeep

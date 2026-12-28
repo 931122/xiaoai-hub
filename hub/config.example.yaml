@@ -160,7 +160,7 @@ llm_profiles: []
 agent:
   timezone: "Asia/Shanghai"
   weather:
-    # 填入和风天气 3d 预报接口 URL（含 key 参数），留空则不注册 get_weather 工具
+    # 填入和风天气 3d 预报接口 URL（含 key 参数），留空则自动使用免费 Open-Meteo
     qweather_url: ""
     default_location: ""
     ip_lookup_url: "https://ipapi.co/json/"

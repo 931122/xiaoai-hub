@@ -16,8 +16,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: hub
-      - name: Install squashfs-tools for firmware patcher integration tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Install squashfs-tools and patch for firmware patcher integration tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools patch
       - name: Run cargo test (full profile: unit + firmware patcher integration + web UI policy)
         working-directory: hub
         run: cargo test --locked

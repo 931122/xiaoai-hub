@@ -529,7 +529,7 @@ async fn api_put_config(
     *state.config.write().await = new_cfg.clone();
     state.llm.reset_all_sessions().await;
     sync_runtime_with_config(&new_cfg, &state.music, &state.mcp, &state.speaker_client).await;
-    if old_admin_token != new_cfg.server.admin_token {
+    if detect_host_capabilities().ota && old_admin_token != new_cfg.server.admin_token {
         for sp in &new_cfg.speakers {
             if sp.ip.trim().is_empty() {
                 continue;

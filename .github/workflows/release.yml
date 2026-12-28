@@ -24,8 +24,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: hub
-      - name: Install squashfs-tools for firmware patcher tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Install squashfs-tools and patch for firmware patcher tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools patch
       - name: Run Hub & firmware patcher tests (full + speaker-lite)
         working-directory: hub
         run: |
@@ -83,6 +83,11 @@ jobs:
           cp "hub/target/${{ matrix.target }}/release/xiaoai-hub" "dist/$STAGE/"
           cp hub/config.example.yaml "dist/$STAGE/"
           cp hub/deploy/xiaoai-hub.service "dist/$STAGE/"
+          if [ "${{ matrix.mode }}" != "speaker" ]; then
+            mkdir -p "dist/$STAGE/firmware/patcher" "dist/$STAGE/speaker"
+            cp -R firmware/patcher/patches firmware/patcher/src "dist/$STAGE/firmware/patcher/"
+            cp -R speaker/usb-audio "dist/$STAGE/speaker/"
+          fi
           cp README.md THIRD_PARTY.md "dist/$STAGE/"
           tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
       - uses: actions/upload-artifact@v4
@@ -114,10 +119,12 @@ jobs:
             ARCH="${pair%%:*}"
             TARGET="${pair#*:}"
             STAGE="xiaoai-hub-macos-${ARCH}"
-            mkdir -p "dist/$STAGE"
+            mkdir -p "dist/$STAGE/deploy" "dist/$STAGE/firmware/patcher" "dist/$STAGE/speaker"
             cp "hub/target/${TARGET}/release/xiaoai-hub" "dist/$STAGE/"
             cp hub/config.example.yaml "dist/$STAGE/"
-            cp hub/deploy/install-macos-service.sh "dist/$STAGE/"
+            cp hub/deploy/install-macos-service.sh hub/deploy/com.xiaoai.hub.plist "dist/$STAGE/deploy/"
+            cp -R firmware/patcher/patches firmware/patcher/src "dist/$STAGE/firmware/patcher/"
+            cp -R speaker/usb-audio "dist/$STAGE/speaker/"
             cp README.md THIRD_PARTY.md "dist/$STAGE/"
             tar -C dist -czf "dist/${STAGE}.tar.gz" "$STAGE"
           done

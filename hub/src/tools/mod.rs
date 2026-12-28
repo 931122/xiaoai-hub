@@ -91,7 +91,11 @@ impl ToolContext {
             },
             ToolSpec {
                 name: "music_search".into(),
-                description: "搜索本地曲库、Navidrome 或网易云中的歌曲列表".into(),
+                description: if crate::config::detect_host_capabilities().local_music {
+                    "搜索本地曲库、Navidrome 或网易云中的歌曲列表".into()
+                } else {
+                    "搜索 Navidrome 或网易云中的歌曲列表".into()
+                },
                 parameters: json!({
                     "type": "object",
                     "properties": {

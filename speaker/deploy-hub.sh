@@ -10,16 +10,18 @@ set -euo pipefail
 
 SPEAKER_IP="${1:-}"
 if [ -z "$SPEAKER_IP" ] || [[ "$SPEAKER_IP" == -* ]]; then
-    echo "Usage: $0 <SPEAKER_IP> [--skip-build] [--config /path/to/config.yaml]" >&2
+    echo "Usage: $0 <SPEAKER_IP> [--skip-build] [--bin /path/to/xiaoai-hub] [--config /path/to/config.yaml]" >&2
     exit 2
 fi
 shift
 SKIP_BUILD=0
 CUSTOM_CONFIG=""
+CUSTOM_BIN=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --skip-build) SKIP_BUILD=1 ;;
+        --bin) CUSTOM_BIN="${2:-}"; shift ;;
         --config) CUSTOM_CONFIG="${2:-}"; shift ;;
         *) echo "Unknown arg: $1" >&2; exit 2 ;;
     esac
@@ -28,7 +30,15 @@ done
 
 SPEAKER_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SPEAKER_DIR/.." && pwd)"
-HUB_BIN="$REPO_ROOT/hub/target/aarch64-unknown-linux-musl/release/xiaoai-hub"
+if [ -n "$CUSTOM_BIN" ]; then
+    HUB_BIN="$CUSTOM_BIN"
+    SKIP_BUILD=1
+elif [ -x "$SPEAKER_DIR/xiaoai-hub" ] && [ ! -f "$REPO_ROOT/hub/Cargo.toml" ]; then
+    HUB_BIN="$SPEAKER_DIR/xiaoai-hub"
+    SKIP_BUILD=1
+else
+    HUB_BIN="$REPO_ROOT/hub/target/aarch64-unknown-linux-musl/release/xiaoai-hub"
+fi
 ENV_FILE="$REPO_ROOT/firmware/patcher/.env"
 
 SSH_PASS="${SSH_PASSWORD:-}"

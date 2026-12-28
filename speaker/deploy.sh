@@ -32,11 +32,26 @@ export HOOK_DIR="$SPEAKER_DIR/hook"
 export AIRPLAY_DIR="$SPEAKER_DIR/airplay"
 export USB_AUDIO_DIR="$SPEAKER_DIR/usb-audio"
 
-"$HOOK_DIR/build.sh"
+has_zig() {
+    if [ -n "${ZIG_BIN:-}" ] && [ -x "${ZIG_BIN}" ]; then
+        return 0
+    fi
+    if [ -x "$REPO_ROOT/.toolchain/zig-macos-x86_64-0.14.0/zig" ]; then
+        return 0
+    fi
+    command -v zig >/dev/null 2>&1
+}
+
+if [ -x "$HOOK_DIR/build.sh" ] && { has_zig || [ ! -f "$HOOK_DIR/libxiaoai_bridge.so" ] || [ ! -f "$HOOK_DIR/libir_fix.so" ]; }; then
+    "$HOOK_DIR/build.sh"
+elif [ ! -f "$HOOK_DIR/libxiaoai_bridge.so" ] || [ ! -f "$HOOK_DIR/libir_fix.so" ]; then
+    echo "Missing prebuilt $HOOK_DIR/libxiaoai_bridge.so or libir_fix.so (and Zig/build.sh unavailable)" >&2
+    exit 1
+fi
 if [ ! -x "$AIRPLAY_DIR/shairport-sync" ]; then
     "$AIRPLAY_DIR/build.sh"
 fi
-if [ -x "$USB_AUDIO_DIR/build.sh" ]; then
+if [ -x "$USB_AUDIO_DIR/build.sh" ] && { has_zig || [ ! -f "$USB_AUDIO_DIR/libusbvoip.so" ]; }; then
     "$USB_AUDIO_DIR/build.sh"
 fi
 

@@ -1,0 +1,28 @@
+.git
+.github
+.DS_Store
+*.swp
+*.swo
+.vscode
+
+# Secrets & local runtime state (NEVER send into Docker build context)
+hub/config.yaml
+hub/data
+firmware/patcher/.env
+
+# Heavy local build caches & vendor dumps
+.toolchain
+hub/target
+lx06
+oh2p
+docs
+firmware/flash-tool
+firmware/images
+firmware/patcher/temp
+firmware/patcher/assets/*
+!firmware/patcher/assets/.gitkeep
+speaker/airplay/src
+speaker/airplay/build
+speaker/airplay/sysroot
+speaker/airplay/shairport-sync
+speaker/hook/*.so
