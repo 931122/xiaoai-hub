@@ -1342,6 +1342,13 @@ impl AppConfig {
         }
 
         let http_port = self.http_listen_port();
+        if let Some(peer) = peer_ip {
+            if let Ok(ip) = peer.trim().parse::<std::net::Ipv4Addr>() {
+                if ip.is_loopback() {
+                    return format!("http://127.0.0.1:{http_port}");
+                }
+            }
+        }
         if let Some(ip) = detect_outbound_ipv4(peer_ip) {
             return format!("http://{ip}:{http_port}");
         }

@@ -153,7 +153,7 @@ jobs:
         run: |
           STAGE="xiaoai-speaker-armv7-lx06-oh2p"
           mkdir -p "dist/$STAGE/hook" "dist/$STAGE/airplay" "dist/$STAGE/usb-audio"
-          cp speaker/init.sh speaker/deploy.sh "dist/$STAGE/"
+          cp speaker/init.sh speaker/deploy.sh speaker/deploy-hub.sh "dist/$STAGE/"
           cp speaker/hook/libxiaoai_bridge.so speaker/hook/libir_fix.so "dist/$STAGE/hook/"
           cp speaker/airplay/shairport-sync speaker/airplay/shairport-sync.conf speaker/airplay/deploy.sh "dist/$STAGE/airplay/"
           cp speaker/usb-audio/f_uac2.ko speaker/usb-audio/usb speaker/usb-audio/libusbvoip.so \

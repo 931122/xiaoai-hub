@@ -17,7 +17,8 @@
 - **多源能力集成与多套 AI 预设**：支持 OpenAI / Anthropic 协议大模型（自动获取模型列表、自动兼容推理思考参数），支持配置**多套命名 AI 预设（`llm_profiles`）**并为不同音箱分别绑定不同的 API、模型与系统提示词；集成 Home Assistant REST 控制、MCP 外部工具自动发现与调用、天气查询、网页搜索、本地 NAS / Navidrome / 网易云音乐播放与队列续播。
 - **音箱端原生 C 版 AirPlay 1**：基于 `shairport-sync 4.3.7` 交叉编译（383 KB，常驻约 1.1 MB RAM），默认通过内置 `tinysvcmdns` 广播（不因原厂重启 `mdnsd` 掉线，兼容 LX06 与 OH2P），走 ALSA `default` 混音通道与小爱 TTS / 音量闪避无缝共存。
 - **LX06 USB Audio Class 2.0 双向声卡（保留原生 6 麦降噪）**：通过 `f_uac2.ko` + OH2P `usb` 守护进程 + `libusbvoip.so` 让 LX06 像 OH2P 一样通过 USB 变身电脑外置音响与 6 麦降噪 USB 麦克风；同时集成进 `speaker/deploy.sh`、GitHub Release 产物与 `firmware/patcher/patches/LX06/` 固件补丁（OH2P 原生自带 UAC2，自动跳过），详见 [docs/lx06-usb-audio.md](docs/lx06-usb-audio.md)。
-- **内置固件解包、补丁打包与 OTA 保留 Root 服务**：集成进 `xiaoai-hub` 服务端与 Web 控制台，支持查询小米官方最新固件、在线/本地上传 `.bin` 自动打补丁重打包，并支持音箱 `/data/ota-hook.sh` 在原厂 OTA 升级时自动经由 Hub 重打包并校验 SHA256 后刷入非活动分区，升级不丢 SSH 和 `/data`。
+- **支持音箱端自托管（免 NAS / 电脑）**：`xiaoai-hub` 静态 `aarch64` musl 二进制仅 5.3 MB（UBIFS 压缩实占约 3.6 MB，常驻约 3 MB 内存），可直接部署到 OH2P 或 LX06 音箱本机运行，支持 `127.0.0.1` 本机自发现与跨设备局域网纳管，浏览器访问 `http://<音箱IP>:8080` 即可管理。
+- **内置固件解包、补丁打包与 OTA 保留 Root 服务**：集成进 `xiaoai-hub` 服务端与 Web 控制台（零 Node.js / Python 3 依赖），支持查询小米官方最新固件、在线/本地上传 `.bin` 自动打补丁重打包，并支持音箱 `/data/ota-hook.sh` 在原厂 OTA 升级时自动经由 Hub 重打包并校验 SHA256 后刷入非活动分区，升级不丢 SSH 和 `/data`。
 
 ---
 
@@ -51,8 +52,9 @@
 │   ├── web/index.html           # 单文件无框架 Web 控制台（内嵌进二进制）
 │   └── deploy/                  # macOS LaunchAgent / Linux systemd / Docker / musl 交叉构建
 ├── speaker/                     # 音箱端运行组件（LX06 & OH2P 通用）
-│   ├── init.sh                  # 部署为 /data/init.sh（开机自启 + 全部管理命令）
+│   ├── init.sh                  # 部署为 /data/init.sh（开机自启 + 全部管理命令，含本机 Hub 托管）
 │   ├── deploy.sh                # 一键编译并部署全部音箱组件
+│   ├── deploy-hub.sh            # 一键交叉编译并部署 xiaoai-hub 到音箱本机自托管（OH2P / LX06）
 │   ├── hook/                    # C LD_PRELOAD 桥接与红外修复库
 │   │   ├── xiaoai_bridge.c      # 语音拦截/转发、UDP 控制、红外学习与发射
 │   │   ├── ir_fix.c             # 可选老固件热补丁（miio_helper / mico_ir_agent 红外解码缺 \0 修复，官方修复后可移除）
@@ -144,9 +146,10 @@ cargo build --release
 启动后访问浏览器 `http://127.0.0.1:8080` 即可在 Web 控制台完成所有可视化配置与设备调试（也可点击「固件与 OTA」管理固件打包）。
 
 后台常驻部署方式：
+- **音箱端本机自托管（免 NAS / 电脑）**：`./speaker/deploy-hub.sh <音箱IP>`（自动交叉编译 `aarch64-unknown-linux-musl` 并推送至 `/data/xiaoai/xiaoai-hub`，默认写 `/tmp/xiaoai-hub.log` 保护 NAND 闪存，实测常驻仅约 3 MB 内存、UBIFS 占约 3.6 MB；推荐优先部署在 `/data` 剩余 117 MB 的 OH2P，LX06 亦可运行；部署后访问 `http://<音箱IP>:8080` 即可纳管本机 `127.0.0.1` 及局域网内其他小爱音箱）
 - **macOS LaunchAgent**：`./hub/deploy/install-macos-service.sh install`
 - **Linux NAS 静态二进制**：`./hub/deploy/build-linux.sh amd64`（或 `arm64`），配合 `hub/deploy/xiaoai-hub.service`
-- **Docker Compose**（内置 OTA 重打包环境）：`cd hub/deploy && docker compose up -d --build`
+- **Docker Compose**（内置无 Node/Python 的轻量 OTA 重打包环境）：`cd hub/deploy && docker compose up -d --build`
 
 ### 3. 部署音箱端（Hook + 红外修复 + AirPlay 1）
 
@@ -164,7 +167,8 @@ cargo build --release
 - `/data/xiaoai/libir_fix.so`
 - `/data/xiaoai/shairport-sync`
 - `/data/xiaoai/shairport-sync.conf`
-- `/data/xiaoai/usb-audio/`（仅 LX06 自动部署，含 `f_uac2.ko`、`usb`、`libusbvoip.so`、`asound.conf`、`setusbconfig`、`usb_audio.sh`）
+- `/data/xiaoai/xiaoai-hub` + `/data/xiaoai/hub-config.yaml`（仅执行 `deploy-hub.sh` 启用音箱自托管时存在）
+- `/data/xiaoai/usb-audio/`（仅未刷入新版内置固件的老 LX06 rootfs 自动热部署；刷入新版 LX06 固件后已按 OH2P 原厂目录结构内置，不占 `/data`）
 
 多台音箱（例如第二台 OH2P）只需再执行一次：
 ```bash
@@ -186,6 +190,8 @@ SSH 登录音箱后全部操作通过单个 `/data/init.sh` 完成：
 /data/init.sh ir-fix disable                    # 禁用可选红外解码热补丁（官方固件修复后可随时关闭）
 /data/init.sh usb-audio status                  # 查看 LX06 USB Audio Class 2.0 声卡与 6 麦状态
 /data/init.sh usb-audio disable                 # 禁用 LX06 USB 音频并恢复原厂 ALSA / mipns
+/data/init.sh hub status                        # 查看音箱本机自托管 xiaoai-hub 运行状态与内存占用
+/data/init.sh hub disable                       # 停用音箱本机 xiaoai-hub 自启
 /data/init.sh ota-hook enable http://10.0.0.8:8080  # 启用 OTA 保留 Root 钩子
 /data/init.sh ota-hook disable                  # 禁用 OTA 钩子（默认锁定原厂升级）
 ```

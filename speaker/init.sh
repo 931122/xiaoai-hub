@@ -11,6 +11,7 @@
 #   /data/init.sh ir-fix {enable|disable|status}
 #   /data/init.sh airplay {start|stop|restart|rename <name>}
 #   /data/init.sh usb-audio {enable|disable|start|stop|restart|status}
+#   /data/init.sh hub {enable|disable|start|stop|restart|status}
 #   /data/init.sh ota-hook {enable <hub_base_url> [admin_token]|disable|status}
 #   /data/init.sh mode {native|llm|llm_audio}
 #   /data/init.sh nas <ip:port>
@@ -24,9 +25,14 @@ IR_FIX_DISABLED="$DATA_DIR/ir_fix.disabled"
 AIRPLAY_BIN="$DATA_DIR/shairport-sync"
 AIRPLAY_CONF="$DATA_DIR/shairport-sync.conf"
 USB_AUDIO_DISABLED="$DATA_DIR/usb_audio.disabled"
+HUB_BIN="$DATA_DIR/xiaoai-hub"
+HUB_CONF="$DATA_DIR/hub-config.yaml"
+HUB_DISABLED="$DATA_DIR/hub.disabled"
 
 RUNTIME_DIR=/tmp/xiaoai-bridge
 AIRPLAY_PID=/tmp/shairport-sync.pid
+HUB_PID=/tmp/xiaoai-hub.pid
+HUB_LOG=/tmp/xiaoai-hub.log
 
 AIVS_INIT=/etc/init.d/mico_aivs_lab
 MIIO_INIT=/etc/init.d/miio
@@ -302,6 +308,101 @@ cmd_status() {
     fi
     echo "ota-hook: $([ -x /data/ota-hook.sh ] && echo enabled || echo disabled)"
     usb_audio_status
+    hub_status
+}
+
+hub_pid() {
+    if [ -f "$HUB_PID" ]; then
+        pid=$(cat "$HUB_PID" 2>/dev/null || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "$pid"
+            return 0
+        fi
+    fi
+    pid=$(pidof xiaoai-hub 2>/dev/null | awk '{print $1}' || true)
+    if [ -n "$pid" ]; then
+        echo "$pid"
+        return 0
+    fi
+    return 1
+}
+
+hub_enabled() {
+    [ -x "$HUB_BIN" ] && [ ! -f "$HUB_DISABLED" ]
+}
+
+hub_start() {
+    hub_enabled || return 0
+    [ -f "$HUB_CONF" ] || { echo "xiaoai-hub: missing $HUB_CONF" >&2; return 1; }
+    if pid=$(hub_pid); then
+        echo "xiaoai-hub already running (pid=$pid)"
+        return 0
+    fi
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon -S -b -m -p "$HUB_PID" -x "$HUB_BIN" -- --config "$HUB_CONF"
+    else
+        (
+            trap '' HUP
+            exec "$HUB_BIN" --config "$HUB_CONF" </dev/null >>"$HUB_LOG" 2>&1
+        ) &
+        echo "$!" > "$HUB_PID"
+    fi
+    sleep 1
+    if pid=$(hub_pid); then
+        echo "xiaoai-hub started (pid=$pid, config=$HUB_CONF)"
+        return 0
+    fi
+    rm -f "$HUB_PID"
+    echo "xiaoai-hub failed to start (see $HUB_LOG)" >&2
+    return 1
+}
+
+hub_stop() {
+    if pid=$(hub_pid); then
+        kill "$pid" 2>/dev/null || true
+    fi
+    killall xiaoai-hub 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 6 ]; do
+        pidof xiaoai-hub >/dev/null 2>&1 || break
+        sleep 1
+        i=$((i + 1))
+    done
+    if pidof xiaoai-hub >/dev/null 2>&1; then
+        killall -9 xiaoai-hub 2>/dev/null || true
+        sleep 1
+    fi
+    rm -f "$HUB_PID"
+    echo "xiaoai-hub stopped"
+}
+
+hub_enable() {
+    [ -x "$HUB_BIN" ] || { echo "missing $HUB_BIN" >&2; return 1; }
+    rm -f "$HUB_DISABLED"
+    hub_start
+}
+
+hub_disable() {
+    mkdir -p "$DATA_DIR"
+    : > "$HUB_DISABLED"
+    hub_stop
+    echo "xiaoai-hub disabled"
+}
+
+hub_status() {
+    if [ ! -x "$HUB_BIN" ]; then
+        return 0
+    fi
+    if [ -f "$HUB_DISABLED" ]; then
+        echo "xiaoai-hub: disabled (flag=$HUB_DISABLED)"
+        return 0
+    fi
+    if pid=$(hub_pid); then
+        rss=$(awk '/VmRSS:/{print $2 " " $3}' "/proc/$pid/status" 2>/dev/null || echo unknown)
+        echo "xiaoai-hub running pid=$pid rss=\"$rss\" config=$HUB_CONF"
+    else
+        echo "xiaoai-hub stopped config=$HUB_CONF"
+    fi
 }
 
 resolve_usb_audio_dir() {
@@ -455,6 +556,7 @@ case "${1:-boot}" in
             if resolve_usb_audio_dir >/dev/null 2>&1; then
                 usb_audio_start
             fi
+            hub_start
         ) >/tmp/xiaoai-boot.log 2>&1 &
         ;;
     start)
@@ -462,13 +564,18 @@ case "${1:-boot}" in
         hook_start
         airplay_start
         usb_audio_start
+        hub_start
         ;;
     stop)
+        hub_stop
         usb_audio_stop
         airplay_stop
         hook_stop
         ;;
     restart)
+        if hub_pid >/dev/null 2>&1 || hub_enabled; then
+            hub_stop
+        fi
         if resolve_usb_audio_dir >/dev/null 2>&1; then
             usb_audio_stop
             usb_audio_prepare
@@ -481,6 +588,7 @@ case "${1:-boot}" in
         elif has_native_usb_audio && usb_audio_enabled && [ -z "$(usb_audio_native_pid)" ]; then
             usb_audio_start
         fi
+        hub_start
         ;;
     status)
         cmd_status
@@ -529,6 +637,17 @@ case "${1:-boot}" in
             rename) airplay_rename "${3:-}" ;;
             status) cmd_status ;;
             *) echo "usage: $0 airplay {start|stop|restart|rename <name>|status}" >&2; exit 2 ;;
+        esac
+        ;;
+    hub)
+        case "${2:-status}" in
+            enable) hub_enable ;;
+            disable) hub_disable ;;
+            start) hub_start ;;
+            stop) hub_stop ;;
+            restart) hub_stop; hub_start ;;
+            status) hub_status ;;
+            *) echo "usage: $0 hub {enable|disable|start|stop|restart|status}" >&2; exit 2 ;;
         esac
         ;;
     ota-hook)

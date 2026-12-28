@@ -163,9 +163,14 @@ impl DiscoveryManager {
                     changed = true;
                 }
                 if !dev.ip.is_empty() && sp.ip != dev.ip {
-                    old_ip_changed = Some(sp.ip.clone());
-                    sp.ip = dev.ip.clone();
-                    changed = true;
+                    // When Hub runs directly on the speaker itself (bound as 127.0.0.1),
+                    // never overwrite loopback with the speaker's DHCP LAN IP on broadcast replies.
+                    let keep_loopback = sp.ip == "127.0.0.1" && dev.ip != "127.0.0.1";
+                    if !keep_loopback {
+                        old_ip_changed = Some(sp.ip.clone());
+                        sp.ip = dev.ip.clone();
+                        changed = true;
+                    }
                 }
                 if dev.ctrl_port > 0 && sp.ctrl_port != dev.ctrl_port {
                     sp.ctrl_port = dev.ctrl_port;
@@ -215,11 +220,19 @@ impl DiscoveryManager {
         }
 
         // Unbound new device: record in unadopted registry without auto-connecting.
+        // If this device was already discovered on 127.0.0.1 (local speaker when Hub runs on-device),
+        // prefer keeping 127.0.0.1 over a duplicate LAN broadcast reply for the same MAC.
         let is_first = self.announced_keys.write().await.insert(dev.key.clone());
-        self.unadopted
-            .write()
-            .await
-            .insert(dev.key.clone(), dev.clone());
+        {
+            let mut map = self.unadopted.write().await;
+            let keep_existing_loopback = map
+                .get(&dev.key)
+                .map(|cur| cur.ip == "127.0.0.1" && dev.ip != "127.0.0.1")
+                .unwrap_or(false);
+            if !keep_existing_loopback {
+                map.insert(dev.key.clone(), dev.clone());
+            }
+        }
         if is_first {
             info!(
                 ip = %dev.ip,
@@ -378,6 +391,11 @@ fn is_bound_in_config(cfg: &AppConfig, dev: &DiscoveredSpeaker) -> bool {
 
 fn build_broadcast_targets(cfg: &AppConfig) -> Vec<SocketAddr> {
     let mut set = HashSet::new();
+    // Always probe localhost so when xiaoai-hub runs directly on a speaker, it reliably discovers itself.
+    set.insert(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::LOCALHOST,
+        SPEAKER_CTRL_PORT,
+    )));
     set.insert(SocketAddr::V4(SocketAddrV4::new(
         Ipv4Addr::BROADCAST,
         SPEAKER_CTRL_PORT,
@@ -424,5 +442,19 @@ mod tests {
         assert_eq!(d.name, "Xiaomi 智能音箱 Pro");
         assert_eq!(d.ip, "10.0.0.66");
         assert!(!d.auth_required);
+    }
+
+    #[test]
+    fn broadcast_targets_include_localhost_for_on_speaker_self_host() {
+        let cfg: AppConfig = serde_yaml::from_str("{}").expect("default yaml");
+        let targets = build_broadcast_targets(&cfg);
+        assert!(targets.contains(&SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::LOCALHOST,
+            SPEAKER_CTRL_PORT,
+        ))));
+        assert_eq!(
+            cfg.effective_http_base_url(Some("127.0.0.1")),
+            "http://127.0.0.1:8080"
+        );
     }
 }

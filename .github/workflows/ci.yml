@@ -53,6 +53,7 @@ jobs:
           sh -n speaker/usb-audio/usb_audio.sh
           sh -n speaker/usb-audio/setusbconfig
           bash -n speaker/deploy.sh
+          bash -n speaker/deploy-hub.sh
           bash -n speaker/airplay/deploy.sh
           bash -n firmware/patcher/src/hub-bin.sh
           bash -n firmware/patcher/src/extract.sh
