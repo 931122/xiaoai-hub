@@ -18,10 +18,10 @@ jobs:
           workspaces: hub
       - name: Install squashfs-tools and patch for firmware patcher integration tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools patch
-      - name: Run cargo test (full profile: unit + firmware patcher integration + web UI policy)
+      - name: "Run cargo test (full profile: unit + firmware patcher integration + web UI policy)"
         working-directory: hub
         run: cargo test --locked
-      - name: Run cargo test (speaker-lite profile: --no-default-features)
+      - name: "Run cargo test (speaker-lite profile: --no-default-features)"
         working-directory: hub
         run: cargo test --locked --no-default-features
       - name: Validate Web UI JS syntax
